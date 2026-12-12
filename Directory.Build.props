@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- Builds record /_/ instead of the folder they were built in (no local paths or user names in the binaries). -->
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+</Project>

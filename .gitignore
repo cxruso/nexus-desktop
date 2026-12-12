@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+*.user
+.vs/
+.vscode/
+
+# Your own room: settings, sign-ins, logs, screenshots and the browser profile of dev runs
+devdata/
+
+# The room's 3D models and light maps: a download from the GitHub release (see README), not part of the source
+assets/
+
+# Install log (holds local paths)
+tools/install-last.log
+
+# Design history and asset briefs stay with the author; only the user guide is published
+docs/*
+!docs/KEYS.md

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; style-src 'self' 'unsafe-inline'; img-src 'self' https://assets.nexusdesktop https://icons.nexusdesktop data: blob:; connect-src 'self' https://assets.nexusdesktop https://icons.nexusdesktop blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Nexus Desktop</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05080c; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hint { position: fixed; left: 16px; bottom: 16px; padding: 6px 10px; border: 1px solid #2a6a88; border-radius: 4px;
+          background: rgba(5, 12, 18, .8); color: #bfe9ff; font: 13px/1.4 "Segoe UI", sans-serif; display: none; }
+  body.command #hint { display: block; }
+  #hint { transition: opacity .8s ease; }
+  #hint.faded { opacity: 0; }   /* a few seconds after entering command mode (user request) */
+</style>
+</head>
+<body>
+<canvas id="room"></canvas>
+<div id="hint">Command mode – drag or arrow keys: look around · number keys: face a section · Home: start view · wheel: zoom · Ctrl+,: settings · Esc: back to desktop</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
