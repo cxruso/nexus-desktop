@@ -281,7 +281,12 @@ function discInjection(o, rp) {
   return pts;
 }
 
-export const GENERATOR_VERSION = 1;
+export const GENERATOR_VERSION = 2;   // 2: the lead-in (LEAD) before the star, so the host's clock means something else
+
+/** Seconds of the host's event clock before the star's own timeline starts (the user, 13.12.): a quiet lead-in with
+ * only the odd glitch on the displays, a warning before anything shows in the sky. Event time tau = host time - LEAD;
+ * the lead-in is tau < 0 (stage 'lead'), and it counts only visible time, as stages A-E do. */
+export const LEAD = 120;
 
 /** The window's opening as the generator scores it (degrees, a little inside the glass) and the holograms'
  * default areas: orbits are scored against these, not the live hologram layout, so a seed always gives the same event. */
@@ -327,9 +332,10 @@ export function hostOptions(ev) {
   return o;
 }
 
-/** The event's stage at event time tau (seconds): A anomaly, B encounter, C disruption, D flare, E jets, F afterglow. */
+/** The event's stage at event time tau (seconds): lead (before the star, tau < 0), A anomaly, B encounter, C disruption, D flare, E jets, F afterglow. */
 export function stageAt(p, tau) {
   const j = p.jet;
+  if (tau < 0) return 'lead';
   if (tau < 45) return 'A';
   if (tau < p.tauP - 15) return 'B';
   if (tau < p.tauP + p.fallbackDelay) return 'C';
@@ -344,4 +350,56 @@ export function afterglowFrom(p) { return p.jet ? p.jet.start + 40 : p.flarePeak
 export function summarize(p) {
   return `${p.partial ? 'partial' : 'full'} disruption of a ${p.star.m.toFixed(1)} Msun ${p.star.giant ? 'giant' : 'star'}, `
     + `jets ${p.jet ? p.jet.mode : 'none'}, afterglow ${(p.afterglow / 60).toFixed(1)} min`;
+}
+
+/**
+ * The interference in the early stages (D84/D88): short glitches on the room's displays, from the event's own seed, so
+ * the same event always glitches the same way. A quiet foot during the lead-in (LEAD) warns of it, then the rate follows
+ * a bell curve over the approach (the user, 13.12.):
+ * only the odd one at first, just before the star comes into view, then more and more often towards a peak at 60 % of
+ * the way to stage C, then fading out before the star is torn apart. The curve is a Gaussian with steeper flanks
+ * (exponent 3 instead of 2), rising more slowly than it falls; at its peak the rate is 2.5x the event's own (0.05-0.12
+ * per second). Each glitch: event time, length (60-250 ms), which visible display (0..1), the area of it (uv
+ * rectangle) and how it breaks up; never two at once (0.3 s apart at least).
+ */
+export const GLITCH_CURVE = { from: 2, peakAt: 0.6, rise: 0.395, fall: 0.26, power: 3, peak: 2.5, foot: 0.6, footFloor: 0.25 };
+/** The glitch rate (per second) at event time tau, for an approach that reaches stage C at stopAt. */
+export function glitchRate(p, tau, stopAt = p.tauP - 15) {
+  const c = GLITCH_CURVE, x = (tau - c.from) / (stopAt - c.from), rate = p.interference.rate;
+  if (tau < -LEAD || x > 1) return 0;
+  // the lead-in's foot: the odd glitch from the start of the lead-in, a little more often towards the star, handing
+  // over to the bell during the approach
+  const peakT = c.from + c.peakAt * (stopAt - c.from);
+  const foot = c.foot * rate * (tau < 0 ? c.footFloor + (1 - c.footFloor) * smoothstep(-LEAD, 0, tau) : 1 - smoothstep(0, peakT, tau));
+  if (x < 0) return foot;
+  const d = (x - c.peakAt) / (x < c.peakAt ? c.rise : c.fall);
+  return Math.max(foot, rate * c.peak * Math.exp(-Math.pow(Math.abs(d), c.power)));
+}
+
+export function interferenceSchedule(p) {
+  const r = rng(p.interference.seed), stopAt = p.tauP - 15, out = [];
+  const max = p.interference.rate * GLITCH_CURVE.peak;
+  // every event opens with one glitch early in the lead-in, so the warning is always there; the rest are random
+  let t = -LEAD + lerp(10, 40, r()), free = -Infinity, opening = true;
+  for (;;) {
+    // a Poisson process with a changing rate, by thinning: candidates at the peak rate, each kept with rate(t) / peak
+    if (!opening) {
+      t += -Math.log(1 - r()) / max;
+      if (t > stopAt - 0.5) break;
+      if (r() * max > glitchRate(p, t, stopAt) || t < free) continue;
+    }
+    opening = false;
+    const w = lerp(0.35, 1, r()), h = lerp(0.08, 0.3, r()), x0 = r() * (1 - w), y0 = r() * (1 - h);
+    out.push({
+      at: t, dur: lerp(0.06, 0.25, r()), pick: r(), area: [x0, y0, x0 + w, y0 + h],
+      shift: lerp(0.008, 0.035, r()),                   // rows slipping sideways
+      split: lerp(0.0015, 0.005, r()),                  // colour channels apart
+      blocks: r() < 0.5 ? lerp(0.08, 0.3, r()) : 0,     // share of cells showing another cell's content
+      scan: lerp(0.15, 0.4, r()),                       // scanline darkening
+      flash: (r() - 0.45) * 0.5,                        // a little brighter or darker
+      seed: r() * 1000,
+    });
+    free = t + out[out.length - 1].dur + 0.3;
+  }
+  return { stopAt, glitches: out };
 }

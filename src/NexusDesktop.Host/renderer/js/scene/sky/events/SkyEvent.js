@@ -1,19 +1,22 @@
 import * as THREE from '../../../three.js';
 import * as bridge from '../../../bridge.js';
-import { generate, skyView, hostOptions, stageAt, afterglowFrom, summarize, GENERATOR_VERSION } from './tde-generator.js';
+import { generate, skyView, hostOptions, stageAt, afterglowFrom, summarize, interferenceSchedule, smoothstep, GENERATOR_VERSION, LEAD } from './tde-generator.js';
 import { prepare, apply } from './tde-timeline.js';
-import { smoothstep } from './tde-generator.js';
 import { Debris } from './tde-debris.js';
 import { eventFragmentShader, eventUniforms } from './tde-shader.js';
+import { ScreenInterference } from './ScreenInterference.js';
 
-// The page end of the rare sky events (D84-D87). The host decides when an event runs and keeps its clock; this page
+// The page end of the rare sky events (D84-D88). The host decides when an event runs and keeps its clock; this page
 // regenerates the event from its seed (the same on every monitor and after every reload), follows the host's clock
 // between messages, reports the event's length back, and draws it.
 //
+// The host's clock starts with a lead-in (LEAD seconds, stage 'lead'): only the odd glitch on the displays, nothing in
+// the sky. The star's own timeline (event time tau) starts after it: tau = host time - LEAD.
+//
 // Cost: with no event nothing of this exists beyond this object: the sky keeps its own shader, nothing is registered
-// with the render loop. While an event runs, the sky swaps to the event variant (compiled in the background first, so
-// the switch never stalls a frame), the debris map is redrawn each ambient frame, and this object is an ambient
-// animator. All of it is released when the event ends.
+// with the render loop. While an event runs, this object is an ambient animator; the sky's event variant is compiled
+// in the background (during the lead-in) and swapped in when the star's timeline starts, so the switch never stalls a
+// frame; from then the debris map is redrawn each ambient frame. All of it is released when the event ends.
 
 export class SkyEvent {
   constructor({ loop, renderer, camera, scene }) {
@@ -23,10 +26,14 @@ export class SkyEvent {
     this.received = 0;       // performance.now() when it came
     this.params = null;      // the generated event (for msg.id)
     this.stage = null;
-    this.live = null;        // while drawn: { id, material, base, uniforms, debris }
+    this.live = null;        // once compiled: { id, material, base, uniforms, debris, shown, shownAt }
     this.starting = null;    // the id whose shader is compiling
     this.lastTau = 0;
     this.failedId = null;    // an event this page could not draw (logged once)
+    this.armedFor = null;    // the id whose interference was set up (or found already over)
+    this.interference = new ScreenInterference({ scene, camera, renderer });   // lead-in and stages A-B only (D88)
+    this.interference.onGlitch = (g, on) => bridge.log('info', `sky event ${this.msg ? this.msg.id : '-'}: glitch at ${g.at.toFixed(1)} s, ${(g.dur * 1000).toFixed(0)} ms, ${on || 'no display in view'}`);
+    this.interference.onDone = () => bridge.log('info', `sky event ${this.msg ? this.msg.id : '-'}: interference over, the displays' own materials only`);
   }
 
   /** The sky to draw in; the event waits for the black hole (its frame is what the generator scores against). */
@@ -50,13 +57,16 @@ export class SkyEvent {
     this.update();
   }
 
-  /** Event time now: the host's value moved on by the time since, if its clock runs. */
-  get tau() {
+  /** Host time now (the lead-in included): the host's value moved on by the time since, if its clock runs. */
+  get hostTime() {
     const m = this.msg;
     if (!m) return 0;
     const t = m.tau + (m.running ? m.rate * (performance.now() - this.received) / 1000 : 0);
-    return this.params ? Math.min(t, this.params.end) : t;
+    return this.params ? Math.min(t, this.params.end + LEAD) : t;
   }
+
+  /** Event time now: the star's own timeline, negative during the lead-in. */
+  get tau() { return this.hostTime - LEAD; }
 
   update() {
     const m = this.msg;
@@ -70,17 +80,21 @@ export class SkyEvent {
       this.params = prepare(generate(m.seed, skyView(u.uToLocal.value.elements, u.uCamLocal.value.toArray()), hostOptions(m)));
       const from = afterglowFrom(this.params), sum = summarize(this.params);
       bridge.log('info', `sky event ${m.id}: seed ${m.seed} generated in ${(performance.now() - t0).toFixed(0)} ms: ${sum}`);
-      bridge.skyEventInfo(m.id, from, this.params.end, sum);
+      bridge.skyEventInfo(m.id, from + LEAD, this.params.end + LEAD, sum);   // in host time
+      this.loop.addAmbient(this);
     }
-    const stage = stageAt(this.params, this.tau);
-    if (stage !== this.stage) {
-      bridge.log('info', `sky event ${m.id}: stage ${stage} at ${this.tau.toFixed(0)} s${m.running ? '' : ' (waiting)'}`);
-      this.stage = stage;
-    }
+    this.logStage(this.tau, m.running ? '' : ' (waiting)');
     if (!this.live && this.starting !== m.id && this.failedId !== m.id) this.start();
   }
 
-  /** Builds the event's GPU side, compiles its shader in the background, then swaps it in. */
+  logStage(tau, note = '') {
+    const stage = stageAt(this.params, tau);
+    if (stage === this.stage || !this.msg) return;
+    bridge.log('info', `sky event ${this.msg.id}: stage ${stage} at ${tau.toFixed(0)} s${note}`);
+    this.stage = stage;
+  }
+
+  /** Builds the event's GPU side and compiles its shader in the background; it is swapped in when the star's turn comes. */
   async start() {
     const m = this.msg, p = this.params, sky = this.sky;
     this.starting = m.id;
@@ -96,10 +110,7 @@ export class SkyEvent {
       });
       debris = new Debris(this.renderer);
       debris.setEvent(p);
-      // an event that starts drawing mid-way (the page reloaded, and the shader needed ~2 s to compile) fades in
-      // instead of popping up; one that starts at its beginning has its own slow start
-      const fadeIn = this.tau > 3;
-      this.frame(uniforms, debris, this.tau, fadeIn ? 0 : 1);
+      this.frame(uniforms, debris, Math.max(0, this.tau), 0);
       // compile on a stand-in mesh: the sky keeps its own shader until this one is ready
       const probe = new THREE.Mesh(sky.mesh.geometry, material);
       probe.frustumCulled = false;
@@ -113,11 +124,9 @@ export class SkyEvent {
       finally { this.renderer.setRenderTarget(prev); }
       await ready;
       if (!this.msg || this.msg.id !== m.id || this.sky !== sky || this.params !== p) throw new Error('superseded');
-      sky.mesh.material = material;
-      this.live = { id: m.id, material, base, uniforms, debris, shownAt: fadeIn ? performance.now() : -1e9 };
-      this.loop.addAmbient(this);
-      this.loop.invalidate();
-      bridge.log('info', `sky event ${m.id}: drawing (shader ready in ${(performance.now() - t0).toFixed(0)} ms)`);
+      this.live = { id: m.id, material, base, uniforms, debris, shown: false, shownAt: -1e9 };
+      bridge.log('info', `sky event ${m.id}: shader ready in ${(performance.now() - t0).toFixed(0)} ms${this.tau < 0 ? `, the star in ${(-this.tau).toFixed(0)} s` : ''}`);
+      if (this.tau >= 0) this.show();
     } catch (e) {
       material?.dispose(); debris?.dispose();
       if (e.message !== 'superseded') {
@@ -130,12 +139,48 @@ export class SkyEvent {
     }
   }
 
+  /** The star's timeline has started: the sky swaps to the event's shader. */
+  show() {
+    const L = this.live;
+    if (!L || L.shown || !this.sky) return;
+    // an event that starts drawing mid-way (the page reloaded, and the shader needed ~2 s to compile) fades in
+    // instead of popping up; one that starts at its beginning has its own slow start
+    L.shownAt = this.tau > 3 ? performance.now() : -1e9;
+    this.frame(L.uniforms, L.debris, this.tau, L.shownAt > 0 ? 0 : 1);
+    this.sky.mesh.material = L.material;
+    L.shown = true;
+    this.loop.invalidate();
+    bridge.log('info', `sky event ${L.id}: drawing`);
+  }
+
+  /** Back into the lead-in: the sky's own shader again (the event's stays compiled). */
+  hide() {
+    const L = this.live;
+    if (!L || !L.shown) return;
+    if (this.sky && this.sky.mesh.material === L.material) this.sky.mesh.material = L.base;
+    L.shown = false;
+    L.debris.reset();
+    this.loop.invalidate();
+  }
+
+  /** The glitches on the displays: set up once per event, while some are still to come. */
+  armInterference() {
+    const m = this.msg, sched = interferenceSchedule(this.params);
+    this.armedFor = m.id;
+    if (this.tau >= sched.stopAt - 1) return;
+    this.interference.arm(sched).then(
+      (n) => bridge.log('info', `sky event ${m.id}: interference armed on ${n} displays, ${sched.glitches.filter((g) => g.at > this.tau).length} glitches to come; ${this.interference.describeShares()}`),
+      (e) => bridge.log('warn', `sky event ${m.id}: no interference: ${e && e.message || e}`));
+  }
+
   /** Puts the sky's own shader back and releases everything the event made. */
   stop() {
+    this.loop.removeAmbient(this);
+    this.interference.disarm();
+    this.armedFor = null;
     const L = this.live;
     if (!L) return;
     this.live = null;
-    this.loop.removeAmbient(this);
     if (this.sky && this.sky.mesh.material === L.material) this.sky.mesh.material = L.base;
     L.material.dispose();
     L.debris.dispose();
@@ -145,9 +190,15 @@ export class SkyEvent {
 
   /** Ambient animation: moves the event to the current event time (the render loop draws right after). */
   ambient() {
-    const L = this.live;
-    if (!L) return;
-    this.frame(L.uniforms, L.debris, this.tau, smoothstep(0, 1500, performance.now() - L.shownAt));
+    if (!this.params || !this.msg) return;
+    const tau = this.tau, L = this.live;
+    // armed from here, not at generation: the room's displays exist by the first ambient frame
+    if (this.armedFor !== this.msg.id) this.armInterference();
+    this.interference.update(tau);
+    if (L && !L.shown && tau >= 0) this.show();
+    else if (L && L.shown && tau < 0) this.hide();   // only a dev seek goes back into the lead-in
+    if (L && L.shown) this.frame(L.uniforms, L.debris, tau, smoothstep(0, 1500, performance.now() - L.shownAt));
+    else this.logStage(tau);
   }
 
   frame(uniforms, debris, tau, presence = 1) {
@@ -155,18 +206,14 @@ export class SkyEvent {
     if (tau > p.tauP) debris.update(tau);   // before periapsis there is no debris, and the map is not sampled
     apply(uniforms, p, tau, debris.target.texture, uniforms.uPixelAngle.value, presence);
     this.lastTau = tau;
-    const stage = stageAt(p, tau);
-    if (stage !== this.stage && this.msg) {
-      bridge.log('info', `sky event ${this.msg.id}: stage ${stage} at ${tau.toFixed(0)} s`);
-      this.stage = stage;
-    }
+    if (this.live && this.live.shown) this.logStage(tau);
   }
 
   describe() {
     const m = this.msg;
     if (!m) return 'no sky event';
-    return `sky event ${m.id} seed ${m.seed}${m.showcase ? ' (showcase)' : ''}: tau ${this.tau.toFixed(1)} s, rate ${m.rate}, `
+    return `sky event ${m.id} seed ${m.seed}${m.showcase ? ' (showcase)' : ''}: host time ${this.hostTime.toFixed(1)} s, tau ${this.tau.toFixed(1)} s, rate ${m.rate}, `
       + `${m.running ? 'running' : 'waiting'}, stage ${this.stage || '-'}${this.params ? `, ends at ${this.params.end} s` : ', not generated yet'}, `
-      + `${this.live ? 'drawing' : this.starting ? 'compiling' : 'not drawing'}`;
+      + `${this.live ? (this.live.shown ? 'drawing' : 'compiled, waiting for the star') : this.starting ? 'compiling' : 'not drawing'}`;
   }
 }

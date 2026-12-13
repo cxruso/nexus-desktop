@@ -1,7 +1,7 @@
 // The sky event generator (D85): run with  node --test app/tests/renderer/tde-generator.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generate, skyView, hostOptions, stageAt, afterglowFrom } from '../../src/NexusDesktop.Host/renderer/js/scene/sky/events/tde-generator.js';
+import { generate, skyView, hostOptions, stageAt, afterglowFrom, interferenceSchedule, LEAD } from '../../src/NexusDesktop.Host/renderer/js/scene/sky/events/tde-generator.js';
 
 // the room's sky frame for the shipped blackhole-settings.txt (size 32, height 6, tilt 12, roll -4), as BlackHoleSky
 // sets uToLocal (column-major elements) and uCamLocal (read from the sky in the Phase 2 prototype)
@@ -39,4 +39,22 @@ test('showcase options are honoured', () => {
   assert.equal(generate(78, v, hostOptions({ encounter: 'partial' })).partial, true);
   assert.equal(generate(79, v, hostOptions({ encounter: 'full' })).partial, false);
   assert.equal(generate(80, v, hostOptions({ encounter: 'giant' })).star.giant, true);
+});
+
+test('interference: only in the lead-in and stages A-B, short, the same for the same seed', () => {
+  const v = skyView(TO_LOCAL, CAM_LOCAL);
+  for (let s = 1; s <= 60; s++) {
+    const p = generate(s * 104729, v, hostOptions({}));
+    const a = interferenceSchedule(p), b = interferenceSchedule(p);
+    assert.deepEqual(a, b);
+    assert.equal(a.stopAt, p.tauP - 15);
+    let last = -Infinity;
+    for (const g of a.glitches) {
+      assert.ok(g.at >= -LEAD && g.at + g.dur < a.stopAt, `seed ${s}: glitch at ${g.at}`);
+      assert.ok(['lead', 'A', 'B'].includes(stageAt(p, g.at)));
+      assert.ok(g.dur >= 0.06 && g.dur <= 0.25 && g.at > last);
+      assert.ok(g.area[0] >= 0 && g.area[2] <= 1 && g.area[1] >= 0 && g.area[3] <= 1);
+      last = g.at + g.dur;
+    }
+  }
 });
