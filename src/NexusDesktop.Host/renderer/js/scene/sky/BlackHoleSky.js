@@ -58,7 +58,9 @@ const vertexShader = /* glsl */`
     gl_Position = p.xyww; // on the far plane: drawn behind everything, never clipped
   }`;
 
-const fragmentShader = /* glsl */`
+// The fragment shader before its constants are filled in: the sky event (events/tde-shader.js) builds its variant from
+// this same text, so the two can never drift apart.
+export const SKY_FRAGMENT_TEMPLATE = /* glsl */`
   precision highp float;
   varying vec3 vDir;
 
@@ -237,7 +239,10 @@ const fragmentShader = /* glsl */`
     col /= 1.0 + 0.4 * lum;
     gl_FragColor = vec4(col, 1.0);
     #include <colorspace_fragment>
-  }`.replace(/R_IN/g, R_IN.toFixed(1)).replace(/R_OUT/g, R_OUT.toFixed(1)).replace(/R_MARCH/g, R_MARCH.toFixed(1));
+  }`;
+/** Fills in the radii (R_IN, R_OUT, R_MARCH) as GLSL float literals. */
+export const finishSkyShader = (src) => src.replace(/R_IN/g, R_IN.toFixed(1)).replace(/R_OUT/g, R_OUT.toFixed(1)).replace(/R_MARCH/g, R_MARCH.toFixed(1));
+const fragmentShader = finishSkyShader(SKY_FRAGMENT_TEMPLATE);
 
 export class BlackHoleSky {
   /**

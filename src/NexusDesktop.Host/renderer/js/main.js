@@ -78,7 +78,7 @@ scene.add(hud.group);
 sceneManager.onReplace = (oldInst, newInst) => widgets.replace(oldInst, newInst);
 let room = null;
 let sky = null;
-const skyEvent = new SkyEvent();   // the rare event outside the window (D85): the host says when
+const skyEvent = new SkyEvent({ loop, renderer, camera, scene });   // the rare event outside the window (D85): the host says when
 let actions = new Map();
 
 const input = new InputRouter({
@@ -214,13 +214,14 @@ function bench(n, moving = false) {
   for (let i = 0; i < n; i++) {
     const t = performance.now() / 1000;
     if (sky) sky.ambient(1 / 30, t);
+    skyEvent.ambient();   // a running sky event's own work (debris map, uniforms)
     sceneManager.ambient(1 / 30, t);
     loop.draw();
   }
   sync();
   const ms = (performance.now() - t0) / n;
   loop.busy = busy;
-  bridge.log('info', `bench: ${ms.toFixed(2)} ms/frame over ${n} ${moving ? 'moving' : 'still'} frames; ${canvas.width}x${canvas.height}, fov ${camera.fov.toFixed(0)}, bloom ${bloom.enabled ? 'on' : 'off'}, sky ${sky && sky.mesh.visible ? 'on' : 'off'}, hole ${sky && sky.uniforms.uHole.value ? 'on' : 'off'}, ${look.describe()}, ${renderer.info.render.calls} calls, ${renderer.info.render.triangles} tris, ${renderer.info.memory.textures} textures`);
+  bridge.log('info', `bench: ${ms.toFixed(2)} ms/frame over ${n} ${moving ? 'moving' : 'still'} frames${skyEvent.live ? ' with the sky event' : ''}; ${canvas.width}x${canvas.height}, fov ${camera.fov.toFixed(0)}, bloom ${bloom.enabled ? 'on' : 'off'}, sky ${sky && sky.mesh.visible ? 'on' : 'off'}, hole ${sky && sky.uniforms.uHole.value ? 'on' : 'off'}, ${look.describe()}, ${renderer.info.render.calls} calls, ${renderer.info.render.triangles} tris, ${renderer.info.memory.textures} textures`);
   loop.invalidate();
 }
 
