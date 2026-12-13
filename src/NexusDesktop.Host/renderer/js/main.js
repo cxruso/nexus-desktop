@@ -16,6 +16,7 @@ import { UnrealBloomPass } from '../vendor/three/addons/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/three/addons/OutputPass.js';
 import { Look } from './scene/Look.js';
 import { LightMaps } from './scene/LightMaps.js';
+import { SkyEvent } from './scene/sky/events/SkyEvent.js';
 import './scene/objects/basic.js';
 import './scene/objects/drawer.js';
 import './widgets/widgets.js';
@@ -77,6 +78,7 @@ scene.add(hud.group);
 sceneManager.onReplace = (oldInst, newInst) => widgets.replace(oldInst, newInst);
 let room = null;
 let sky = null;
+const skyEvent = new SkyEvent();   // the rare event outside the window (D85): the host says when
 let actions = new Map();
 
 const input = new InputRouter({
@@ -117,7 +119,7 @@ function build(r) {
 
 // The sky outside the window: built once per room build; the black hole appears once its disc and settings arrive.
 function buildSky(r) {
-  if (sky) { scene.remove(sky.mesh); loop.removeAmbient(sky); sky.dispose(); sky = null; }
+  if (sky) { skyEvent.detach(); scene.remove(sky.mesh); loop.removeAmbient(sky); sky.dispose(); sky = null; }
   const vp = r.viewpoints.find((v) => v.id === r.startViewpoint) || r.viewpoints[0];
   const seat = new THREE.Vector3(...(vp ? vp.position : [0, 1.2, 0]));
   // the window's centre (RoomShell: straight ahead, -z), not the command desk: the desk's origin moved 0.14 m right
@@ -132,7 +134,7 @@ function buildSky(r) {
     if (sky !== s) return;
     if (!text || !disc) { bridge.log('info', 'black hole not shown: blackhole-settings.txt or blackhole-disc.png is missing'); }
     else {
-      try { s.setBlackHole(parseBlackHoleSettings(text), disc); }
+      try { s.setBlackHole(parseBlackHoleSettings(text), disc); skyEvent.attach(s); }
       catch (e) { bridge.log('warn', `black hole not shown: blackhole-settings.txt: ${e.message}`); }
     }
     loop.invalidate();
@@ -265,6 +267,7 @@ bridge.on('pointer', (msg) => input.onHostPointer(msg));
 bridge.on('telemetry', (msg) => widgets.onTelemetry(msg));
 bridge.on('feed', (msg) => hud.setFeed(msg));
 bridge.on('lifecycle', (msg) => loop.setState(msg.state));
+bridge.on('skyEvent', (msg) => skyEvent.onMessage(msg.ev));
 bridge.on('mode', (msg) => input.setCommandMode(msg.mode === 'command'));
 bridge.on('diag', (msg) => {
   if (msg.kind === 'stats') {
@@ -382,6 +385,7 @@ bridge.on('dev', (msg) => {
       loop.invalidate();
       break;
     }
+    case 'sky-event': bridge.log('info', skyEvent.describe()); break;
     case 'look': bridge.log('info', look.command(msg.arg)); break;   // look <what> <value>: see scene/Look.js
     case 'basis-diag': diagnoseTranscoder(msg.arg).then((s) => bridge.log('info', 'basis-diag: ' + s)); break;
     case 'ktx2-test': testCompressedTexture(msg.arg || 'tex-wall-metalness.ktx2').then((s) => bridge.log('info', s)); break;

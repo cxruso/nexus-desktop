@@ -34,6 +34,8 @@ internal sealed class BridgeHost
     public Action<int> AudioVolumeRequested { get; set; }
     /// <summary>The now-playing timeline was clicked or dragged: seconds into Spotify's track (D75).</summary>
     public Action<double> MediaSeekRequested { get; set; }
+    /// <summary>A page generated the running sky event and reports its length (D85).</summary>
+    public Action<MonitorView, SkyEventInfoMessage> SkyEventInfoReceived { get; set; }
 
     public BridgeHost(ActionDispatcher actions, TelemetryHub telemetry, Func<RoomConfig> config, LightModeStore lightMode,
         HudLayoutStore hud, Func<IEnumerable<MonitorView>> views)
@@ -118,6 +120,9 @@ internal sealed class BridgeHost
                 break;
             case MediaSeekMessage seek:
                 MediaSeekRequested?.Invoke(seek.Seconds);
+                break;
+            case SkyEventInfoMessage se:
+                SkyEventInfoReceived?.Invoke(v, se);
                 break;
             case DiagnosticsMessage d:
                 _diagnostics[(v.Index, d.Kind)] = d.Json;

@@ -43,8 +43,9 @@ Explorer's context menu instead.
 
 ## Start-up
 
-The app opens in command mode on the main monitor (`input.startInCommandMode` in `room.json`; set it to `false` to
-start on the desktop instead). Esc or the hotkey switches to desktop mode as usual.
+The app starts in desktop mode: the room is your wallpaper and the keyboard stays with your programs. To open command
+mode on the main monitor at start instead, set `input.startInCommandMode` to `true` in `room.json` (programs that
+start at the same time then open behind it).
 
 ## Settings window
 

@@ -222,17 +222,17 @@ public class RendererViewTests
     }
 
     [Fact]
-    public void Command_mode_is_the_start_mode_by_default_and_survives_a_round_trip()
+    public void Desktop_mode_is_the_start_mode_by_default_and_command_mode_survives_a_round_trip()
     {
         var c = DefaultRoom.Create();
-        Assert.True(c.Input.StartInCommandMode);
-        c.Input.StartInCommandMode = false;
+        Assert.False(c.Input.StartInCommandMode);   // D83
+        c.Input.StartInCommandMode = true;
         var json = System.Text.Json.JsonSerializer.Serialize(c, ConfigStore.Json);
-        Assert.Contains("\"startInCommandMode\": false", json);
-        Assert.False(System.Text.Json.JsonSerializer.Deserialize<RoomConfig>(json, ConfigStore.Json)!.Input.StartInCommandMode);
-        // an older room.json without the key gets the default (on)
-        var old = json.Replace("\"startInCommandMode\": false", "\"unused\": 0");
-        Assert.True(System.Text.Json.JsonSerializer.Deserialize<RoomConfig>(old, ConfigStore.Json)!.Input.StartInCommandMode);
+        Assert.Contains("\"startInCommandMode\": true", json);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<RoomConfig>(json, ConfigStore.Json)!.Input.StartInCommandMode);
+        // a room.json without the key gets the default (off)
+        var old = json.Replace("\"startInCommandMode\": true", "\"unused\": 0");
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<RoomConfig>(old, ConfigStore.Json)!.Input.StartInCommandMode);
     }
 
     [Fact]

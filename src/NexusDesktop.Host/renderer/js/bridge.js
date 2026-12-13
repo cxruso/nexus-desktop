@@ -53,6 +53,8 @@ export function subscribe(channels) { if (channels.length) send({ type: 'subscri
 export function unsubscribe(channels) { if (channels.length) send({ type: 'unsubscribe', channels }); }
 export function exitCommandMode() { send({ type: 'exitCommandMode' }); }
 export function openSettings() { send({ type: 'openSettings' }); }
+/** This page generated sky event id: when its afterglow starts and when it ends, in event seconds (D85). */
+export function skyEventInfo(id, afterglowFrom, end, summary) { send({ type: 'skyEventInfo', id, afterglowFrom, end, summary }); }
 /** Tells the host the room's light mode changed (it remembers it and passes it to the other monitors). */
 export function setLightMode(mode) { send({ type: 'lightMode', mode }); }
 /** A window hologram was moved, resized or folded: the host remembers it (D54). */

@@ -14,6 +14,7 @@ using NexusDesktop.Host.Feeds;
 using NexusDesktop.Host.Input;
 using NexusDesktop.Host.Lifecycle;
 using NexusDesktop.Host.Rendering;
+using NexusDesktop.Host.SkyEvents;
 using NexusDesktop.Windows.Desktop;
 using NexusDesktop.Windows.Input;
 using NexusDesktop.Windows.Launching;
@@ -50,6 +51,7 @@ internal sealed class AppHost : Form
     InputForwarder _forwarder;
     LifecycleManager _lifecycle;
     ControlPipe _pipe;
+    SkyEventService _sky;
     NotifyIcon _tray;
     ToolStripMenuItem _pauseItem;
     IntPtr _displayNotify;
@@ -108,12 +110,16 @@ internal sealed class AppHost : Form
             new LightModeStore(Path.Combine(_opt.Paths.DataDir, "light-mode.txt")),
             new HudLayoutStore(Path.Combine(_opt.Paths.DataDir, "hud-layout.json")), () => _renderer.Views);
         _renderer.MessageReceived = _bridge.OnMessage;
+        // the rare sky events (D84/D85): scheduled and timed here, generated and drawn by the pages
+        _sky = new SkyEventService(Path.Combine(_opt.Paths.DataDir, "sky-events.json"), () => _renderer.Views);
+        _bridge.SkyEventInfoReceived = _sky.OnInfo;
         _renderer.CommandWindowClosed = () => _lifecycle.SetCommandMonitor(null);
         _bridge.ExitCommandModeRequested = () => _lifecycle.SetCommandMonitor(null);
         _bridge.PageReady = v =>
         {
             _telemetry.RemoveSubscriber(v.Index); v.StateApplied = false; _renderer.RestoreCommandMode(v);
             foreach (var json in _feeds.CurrentJson()) v.Post(json);   // the holograms' current data
+            _sky.SendTo(v);
             _ = _lifecycle.EvaluateAsync(); MaybeStartInCommandMode();
         };
         _bridge.OpenSettingsRequested = ShowSettings;
@@ -148,6 +154,7 @@ internal sealed class AppHost : Form
 
         if (_opt.Dev) { _pipe = new ControlPipe(this, HandleDevCommandAsync); _pipe.Start(); }
         _lifecycle.Start();
+        _sky.Start();
     }
 
     // ------------------------------------------------------------------ tray and hotkeys
@@ -425,6 +432,7 @@ internal sealed class AppHost : Form
             _telemetryTimer.Stop();
             _displaySettle.Stop();
             _feeds?.Dispose();
+            _sky?.Dispose();
             _lifecycle?.Dispose();
             _input?.Dispose();
             UnregisterHotKey(Handle, HotkeyCommand);
@@ -517,6 +525,7 @@ internal sealed class AppHost : Form
                     Process.GetProcessById(pid).Kill();
                     return $"killed renderer pid {pid} (renderers: {string.Join(",", renderers)})";
                 }
+            case "sky-event": return _sky.Command(p);
             case "log": return string.Join("\n", Log.Tail(p.Length > 1 ? int.Parse(p[1]) : 20));
             case "exit": BeginInvoke(new Action(() => ExitApp("dev command"))); return "ok";
             default: return "unknown command";

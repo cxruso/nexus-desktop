@@ -29,6 +29,8 @@ public sealed record AudioVolumeMessage(int Percent) : RendererMessage;
 public sealed record DiagnosticsMessage(string Kind, string Json) : RendererMessage;
 /// <summary>The page's heartbeat for the watchdog (D70): frames that failed since the last one, and a lost WebGL context.</summary>
 public sealed record AliveMessage(int DrawErrors, bool GlLost) : RendererMessage;
+/// <summary>The page generated sky event Id (D85): when its afterglow starts and when it ends, in event seconds.</summary>
+public sealed record SkyEventInfoMessage(long Id, double AfterglowFrom, double End, string? Summary) : RendererMessage;
 
 /// <summary>
 /// Parses and validates renderer messages. The renderer is treated as untrusted: size, type, field types and
@@ -154,6 +156,15 @@ public static partial class BridgeProtocol
                         if (!r.TryGetProperty("glLost", out var gl) || gl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                         { error = "alive needs a boolean glLost"; return false; }
                         message = new AliveMessage(errors, gl.GetBoolean());
+                        return true;
+                    }
+                case "skyEventInfo":
+                    {
+                        if (!r.TryGetProperty("id", out var sid) || sid.ValueKind != JsonValueKind.Number || !sid.TryGetInt64(out long evId) || evId < 1)
+                        { error = "skyEventInfo needs a positive integer id"; return false; }
+                        if (!Num(r, "afterglowFrom", out var from) || !Num(r, "end", out var end))
+                        { error = "skyEventInfo needs numbers afterglowFrom and end"; return false; }
+                        message = new SkyEventInfoMessage(evId, from, end, Str(r, "summary", 300));
                         return true;
                     }
                 case "diag":

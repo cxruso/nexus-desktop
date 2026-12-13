@@ -95,9 +95,9 @@ public sealed class InputSettings
     public string KillHotkey { get; set; } = "Ctrl+Alt+Shift+Q";
     /// <summary>Opens the settings window from anywhere (D51). In command mode Ctrl+, does the same.</summary>
     public string SettingsHotkey { get; set; } = "Ctrl+Alt+Shift+S";
-    /// <summary>Open command mode on the main monitor when the app starts (the user's choice: it is their default
-    /// mode). Only right after start-up: a room that first loads later (e.g. after a game) stays in desktop mode.</summary>
-    public bool StartInCommandMode { get; set; } = true;
+    /// <summary>Open command mode on the main monitor when the app starts. Off by default (D83): programs started at
+    /// the same time opened behind it. Only right after start-up: a room that first loads later stays in desktop mode.</summary>
+    public bool StartInCommandMode { get; set; } = false;
 }
 
 public sealed class MonitorSettings
