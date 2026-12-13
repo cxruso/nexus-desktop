@@ -1,10 +1,11 @@
 import * as THREE from '../../../three.js';
 import * as bridge from '../../../bridge.js';
 import { generate, skyView, hostOptions, stageAt, afterglowFrom, summarize, interferenceSchedule, smoothstep, GENERATOR_VERSION, LEAD } from './tde-generator.js';
-import { prepare, apply } from './tde-timeline.js';
+import { prepare, apply, BLAST, FLARE_LOOK } from './tde-timeline.js';
 import { Debris } from './tde-debris.js';
 import { eventFragmentShader, eventUniforms } from './tde-shader.js';
 import { ScreenInterference } from './ScreenInterference.js';
+import { WindowFlash, ROOM_FLASH } from './WindowFlash.js';
 
 // The page end of the rare sky events (D84-D88). The host decides when an event runs and keeps its clock; this page
 // regenerates the event from its seed (the same on every monitor and after every reload), follows the host's clock
@@ -31,6 +32,7 @@ export class SkyEvent {
     this.lastTau = 0;
     this.failedId = null;    // an event this page could not draw (logged once)
     this.armedFor = null;    // the id whose interference was set up (or found already over)
+    this.flash = new WindowFlash({ scene, renderer, camera });   // the blast's light through the window (Phase 7)
     this.interference = new ScreenInterference({ scene, camera, renderer });   // lead-in and stages A-B only (D88)
     this.interference.onGlitch = (g, on) => bridge.log('info', `sky event ${this.msg ? this.msg.id : '-'}: glitch at ${g.at.toFixed(1)} s, ${(g.dur * 1000).toFixed(0)} ms, ${on || 'no display in view'}`);
     this.interference.onDone = () => bridge.log('info', `sky event ${this.msg ? this.msg.id : '-'}: interference over, the displays' own materials only`);
@@ -79,7 +81,7 @@ export class SkyEvent {
       const t0 = performance.now(), u = this.sky.uniforms;
       this.params = prepare(generate(m.seed, skyView(u.uToLocal.value.elements, u.uCamLocal.value.toArray()), hostOptions(m)));
       const from = afterglowFrom(this.params), sum = summarize(this.params);
-      bridge.log('info', `sky event ${m.id}: seed ${m.seed} generated in ${(performance.now() - t0).toFixed(0)} ms: ${sum}`);
+      bridge.log('info', `sky event ${m.id}: seed ${m.seed} generated in ${(performance.now() - t0).toFixed(0)} ms: ${sum}${this.params.blast ? `, blast x${this.params.blast.scale.toFixed(2)}` : ''}`);
       bridge.skyEventInfo(m.id, from + LEAD, this.params.end + LEAD, sum);   // in host time
       this.loop.addAmbient(this);
     }
@@ -127,6 +129,12 @@ export class SkyEvent {
       this.live = { id: m.id, material, base, uniforms, debris, shown: false, shownAt: -1e9 };
       bridge.log('info', `sky event ${m.id}: shader ready in ${(performance.now() - t0).toFixed(0)} ms${this.tau < 0 ? `, the star in ${(-this.tau).toFixed(0)} s` : ''}`);
       if (this.tau >= 0) this.show();
+      if (p.spag.plunge) {
+        const id = m.id;
+        this.flash.arm(sky.uniforms.uHoleDir.value.clone().normalize()).then(
+          (ms) => { if (ms >= 0) bridge.log('info', `sky event ${id}: the blast's light through the window ready in ${ms.toFixed(0)} ms`); },
+          (e) => bridge.log('warn', `sky event ${id}: no light through the window: ${e && e.message || e}`));
+      }
     } catch (e) {
       material?.dispose(); debris?.dispose();
       if (e.message !== 'superseded') {
@@ -160,6 +168,7 @@ export class SkyEvent {
     if (this.sky && this.sky.mesh.material === L.material) this.sky.mesh.material = L.base;
     L.shown = false;
     L.debris.reset();
+    this.flash.set(null, 0); this.flash.glow(null, 0);
     this.loop.invalidate();
   }
 
@@ -177,6 +186,7 @@ export class SkyEvent {
   stop() {
     this.loop.removeAmbient(this);
     this.interference.disarm();
+    this.flash.disarm();
     this.armedFor = null;
     const L = this.live;
     if (!L) return;
@@ -203,8 +213,18 @@ export class SkyEvent {
 
   frame(uniforms, debris, tau, presence = 1) {
     const p = this.params;
-    if (tau > p.tauP) debris.update(tau);   // before periapsis there is no debris, and the map is not sampled
+    if (tau > p.spag.ta && !p.spag.plunge) debris.update(tau);   // before the star starts shedding there is no stream, and the map is not sampled
     apply(uniforms, p, tau, debris.target.texture, uniforms.uPixelAngle.value, presence);
+    if (this.flash.ready) {
+      // the blast (its colour and envelope, from the sky's uniforms), then a warm trace of the hot patch it leaves
+      const bl = p.blast || BLAST, b = uniforms.uBlastCol.value, bm = Math.max(b.x, b.y, b.z);
+      const room = bl.room ?? 1, k1 = room * bm / bl.gain, k2 = room * (ROOM_FLASH.after / ROOM_FLASH.peak) * uniforms.uImpHot.value.x / bl.after, k = k1 + k2;
+      const c = k > 0 ? [0, 1, 2].map((i) => ((bm > 0 ? b.getComponent(i) / bm : 0) * k1 + [1, 0.6, 0.3][i] * k2) / k) : null;
+      this.flash.set(c, k);
+      // and the flaring disc's glow, for as long as it flares (the user, 14.12.), in the colour of its halo
+      const h = uniforms.uFlareHalo.value, hm = Math.max(h.x, h.y, h.z);
+      this.flash.glow(hm > 0 ? [h.x / hm, h.y / hm, h.z / hm] : null, hm / FLARE_LOOK.halo);
+    }
     this.lastTau = tau;
     if (this.live && this.live.shown) this.logStage(tau);
   }

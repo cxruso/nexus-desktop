@@ -3,6 +3,8 @@
 // (app/tests/renderer). GENERATOR_VERSION must change whenever a seed would come out differently, and the host's
 // SkyEventEngine.GeneratorVersion with it.
 // Units: Schwarzschild radius Rs = 1, c = 1, so GM = 0.5. Physical time t in Rs/c; event time tau in seconds.
+// (tde-spaghetti.js imports this module too: neither uses the other's exports while loading, so the cycle is safe.)
+import { SPAG } from './tde-spaghetti.js';
 
 export const MU = 0.5;
 const RSUN_CM = 6.957e10, RS_PER_MSUN_CM = 2.953e5;
@@ -45,6 +47,41 @@ export function parabolaTime(q, r) {
   return Math.sqrt(2 * q * q * q / MU) * (D + D * D * D / 3);
 }
 
+/**
+ * The star types (Phase 7, the user: colours from deep red to Wolf-Rayet blue). w: how often (for variety, not how common
+ * they are: real populations are almost all red dwarfs); m: mass range (Msun); T: temperature range (K), m and T rising
+ * together within a type; R: radius range (Rsun) where not from the mass; glow: the corona's brightness, times.
+ */
+export const STAR_TYPES = [
+  { name: 'M', w: 0.17, m: [0.25, 0.6], T: [2700, 3800], glow: 0.85 },
+  { name: 'K', w: 0.17, m: [0.6, 0.9], T: [3900, 5200], glow: 0.9 },
+  { name: 'G', w: 0.13, m: [0.9, 1.15], T: [5300, 6000], glow: 1 },
+  { name: 'F/A', w: 0.17, m: [1.15, 2.8], T: [6200, 10000], glow: 1 },
+  { name: 'B', w: 0.16, m: [2.8, 15], T: [10500, 28000], glow: 1.25 },
+  { name: 'O', w: 0.09, m: [15, 40], T: [30000, 45000], R: [6, 12], glow: 1.7 },
+  { name: 'WR', w: 0.05, m: [10, 25], T: [50000, 110000], R: [1, 4], glow: 2.6 },
+  { name: 'giant', w: 0.06, giant: true, m: [0.9, 3], T: [3500, 4900], R: [8, 40], glow: 1.1 },
+];
+/** A type by its weight; giant: true only the giant, false never it, null either. */
+function pickStarType(r, giant) {
+  const types = STAR_TYPES.filter((t) => giant == null || !!t.giant === giant);
+  let x = r() * types.reduce((a, t) => a + t.w, 0);
+  for (const t of types) { if ((x -= t.w) < 0) return t; }
+  return types[types.length - 1];
+}
+/**
+ * A star's drawn colour: its blackbody colour, more saturated the further from white (about 6000 K) it is, so the ends
+ * of the range read as deep red and intense blue rather than pale orange and pale blue (a look, not a measurement);
+ * the cool side more (the user: lower K deeper red), its saturation rising quickly below 6000 K.
+ */
+export function starColour(T) {
+  const x = Math.log10(T / 6000), c = blackbody(T);
+  const k = x < 0 ? 1 + 1.2 * clamp(-x / 0.2, 0, 1) : 1 + 0.55 * clamp(x / 1.2, 0, 1);
+  const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const o = c.map((x) => Math.max(0.02, lum + (x - lum) * k)), m = Math.max(...o);
+  return o.map((x) => x / m);
+}
+
 /** Blackbody temperature -> linear sRGB colour, normalised so the brightest channel is 1. */
 export function blackbody(T) {
   // Tanner Helland's fit, then to linear
@@ -69,20 +106,15 @@ export function generate(seed, view, opts = {}) {
   const spin = lerp(0.3, 0.95, universe());
   const rsCm = RS_PER_MSUN_CM * M;
 
-  // ---- star from a population, conditioned on producing a visible disruption
-  let star, rt, beta, rp, tries = 0;
+  // ---- star: a type first (STAR_TYPES: weighted for variety, not by how common they are), then within it, from a
+  // conditioned population (a visible disruption; a type whose stars are too small for one is placed as close as allowed)
+  let type = pickStarType(r, opts.giant), star, rt, beta, rp, tries = 0;
   for (;;) {
     tries++;
-    const giant = opts.giant ?? (r() < 0.06);
-    let m, R, T;
-    if (giant) { m = lerp(0.9, 3, r()); R = lerp(8, 40, Math.pow(r(), 1.5)); T = lerp(3500, 4900, r()); }
-    else {
-      // power-law mass function, slope -2.3, 0.3 - 15 Msun
-      const a = -1.3, lo = Math.pow(0.3, a), hi = Math.pow(15, a);
-      m = Math.pow(lo + r() * (hi - lo), 1 / a);
-      R = m < 1 ? Math.pow(m, 0.9) : Math.pow(m, 0.75);
-      T = clamp(5778 * Math.pow(m, 0.54), 3200, 32000);
-    }
+    const giant = !!type.giant, u = r();   // u: where in its type (mass and temperature together: a gradient)
+    const m = type.m[0] * Math.pow(type.m[1] / type.m[0], u);
+    const R = type.R ? lerp(type.R[0], type.R[1], giant ? Math.pow(r(), 1.5) : r()) : m < 1 ? Math.pow(m, 0.9) : Math.pow(m, 0.75);
+    const T = lerp(type.T[0], type.T[1], clamp(u + 0.15 * (r() - 0.5), 0, 1));
     rt = (R * RSUN_CM / rsCm) * Math.cbrt(M / m);       // tidal radius in Rs
     // penetration factor, p(beta) ~ beta^-2 between 0.6 and 4
     const bLo = 0.72, bHi = 4;
@@ -90,10 +122,16 @@ export function generate(seed, view, opts = {}) {
     if (opts.partial === true) beta = lerp(0.72, 0.88, r());
     if (opts.partial === false) beta = Math.max(beta, 1.05);
     rp = rt / beta;
-    star = { giant, m, R, T };
+    star = { type: type.name, giant, m, R, T };
     // too close: the star falls in whole (no flare); too far: the disruption happens outside the view
     if (rp >= 4.5 && rp <= 40) break;
-    if (tries > 400) { rp = clamp(rp, 4.5, 40); beta = rt / rp; break; }
+    if (tries > 80) {
+      // a full disruption asked for (a showcase) of a type too small to give one: another type
+      if (opts.partial === false && opts.giant !== true && clamp(rp, 4.5, 40) * 1.05 > rt) { const was = type; while (type === was) type = pickStarType(r, opts.giant); tries = 0; continue; }
+      // too small to be torn apart here (it would be swallowed whole: red dwarfs, Wolf-Rayets): its pass placed where
+      // its swing round the hole can be seen, not skimming the inner disc (plunging, every star goes in whole anyway)
+      rp = rp < 4.5 ? lerp(6, 10, r()) : clamp(rp, 4.5, 40); beta = rt / rp; break;
+    }
   }
   const stripped = smoothstep(0.6, 1.0, beta);          // < 1: partial disruption, a core survives
   const partial = stripped < 0.97;
@@ -101,13 +139,24 @@ export function generate(seed, view, opts = {}) {
   // ---- drawn size: real size in Rs, enlarged in the 'big' mode so the deformation can be seen
   const realRadius = star.R * RSUN_CM / rsCm;
   const drawnRadius = massMode === 'small' ? Math.max(realRadius, 0.12) : clamp(0.55 * Math.sqrt(star.R), 0.35, 1.6);
-  const colour = blackbody(star.T);
-  const surface = clamp(5 * Math.pow(star.T / 5800, 0.6), 3.5, 12);   // HDR surface brightness (blooms a little)
+  const colour = starColour(star.T);
+  // HDR surface brightness (blooms a little); the hottest types much brighter, and a wider glow (glare, wind)
+  // a cool star's colour has less light in it at the same peak (red carries little luminance): as bright to the eye
+  const lumC = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+  const surface = clamp(5 * Math.pow(star.T / 5800, 0.6), 3.5, type.name === 'WR' ? 24 : 14) * (star.T < 6000 ? Math.sqrt(0.9 / Math.max(0.3, lumC)) : 1);
+  const glow = type.glow;
 
   // ---- timing (event seconds)
-  const tauP = lerp(132, 150, r());                     // periapsis passage
-  const rStart = lerp(130, 200, r());
-  const k = tauP / parabolaTime(rp, rStart);            // event seconds per Rs/c
+  // periapsis passage and the start radius as before v4; they set the speed (k), and the star then starts APPROACH_EXTRA
+  // seconds earlier on the same orbit, further out: the added time is spent far off and small, slow, so the fall
+  // speeds up the way a real one does (the user, 14.12.). Everything from periapsis on is just that much later.
+  const tauP0 = lerp(132, 150, r());
+  const rStart0 = lerp(130, 200, r());
+  const k = tauP0 / parabolaTime(rp, rStart0);          // event seconds per Rs/c
+  const tauP = tauP0 + APPROACH_EXTRA;
+  let lo = rStart0, hi = rStart0 * 6;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (k * parabolaTime(rp, mid) < tauP) lo = mid; else hi = mid; }
+  const rStart = lo;
   // first fallback: later for big, loosely bound stars (t_min ~ M^1/2 R^3/2 / m), mapped into 45 - 100 s
   const tminRel = Math.pow(star.R, 1.5) / star.m;
   const fallbackDelay = clamp(62 * Math.pow(tminRel, 0.12) * lerp(0.9, 1.1, r()), 45, 100);
@@ -189,7 +238,7 @@ export function generate(seed, view, opts = {}) {
   const inj = discInjection(best, rp);
 
   return {
-    seed, massMode, M, spin, star: { ...star, colour, surface, realRadius, drawnRadius },
+    seed, massMode, M, spin, star: { ...star, colour, surface, glow, realRadius, drawnRadius },
     rt, beta, rp, stripped, partial, k, tauP, rStart, dE, aMin, fallbackDelay,
     orbit: { n: best.n, e1: best.e1, e2: best.e2, score: best.s },
     particles, N, mdot, flarePeak, flareHeat, flarePeakAt: peakAt, afterglow,
@@ -207,38 +256,55 @@ function smooth(a, w) {
   }
 }
 
-/** How well the encounter shows in the window: sample the star's path and the stream's apocentre. */
+/**
+ * How well the encounter shows in the window (Phase 7: by the choreography of tde-spaghetti.js, not the physical
+ * fly-by): the star's way in (weight 1), the shedding arc (most), the flash at its end, and the stream's fall to the
+ * disc. Points well inside the window count fully, points within EDGE degrees of its edge partly, points outside less
+ * the further out; points behind a side panel count against it.
+ */
+const EDGE = 4;
 function scoreOrbit(o, rp, k, tauP, aMin, view) {
   let inside = 0, total = 0, holo = 0;
   const pts = [];
-  for (let tau = 0; tau <= tauP + 25; tau += 8) {
-    const p = parabola(rp, (tau - tauP) / k);
-    pts.push([p.x, p.y, tau >= tauP - 30 ? 2 : 1]);
+  // the arc: it starts where the star's natural angular speed h / r^2 / k (h = sqrt(rp), GM 0.5) has grown to
+  // arc / shed, and runs `arc` degrees on (as choreograph() finds it)
+  const DEG = Math.PI / 180, w = SPAG.arc * DEG / SPAG.shed, plunge = SPAG.ending === 'plunge';
+  // plunging (SPAG.ending): the way in on its orbit to 40 degrees before periapsis, the swing round the hole (most) up to
+  // where it leaves the orbit, the curl in and the detonation where it enters the disc (the flash's weight)
+  const rA = Math.sqrt(Math.sqrt(rp) / (k * w));
+  const phiA = plunge ? -40 * DEG : rA > rp ? -Math.acos(clamp(2 * rp / rA - 1, -1, 1)) : 0;
+  const phiB = plunge ? SPAG.depart * DEG : Math.min(phiA + SPAG.arc * DEG, 110 * DEG);
+  const D = Math.tan(phiA / 2), ta = tauP + k * Math.sqrt(2 * rp ** 3 / MU) * (D + D * D * D / 3);
+  for (let tau = 0; tau < ta; tau += 8) { const p = parabola(rp, (tau - tauP) / k); pts.push([p.x, p.y, 1]); }
+  const parR = (nu) => 2 * rp / (1 + Math.cos(nu));
+  for (let i = 0; i <= 10; i++) { const nu = phiA + (phiB - phiA) * i / 10; pts.push([parR(nu) * Math.cos(nu), parR(nu) * Math.sin(nu), 3]); }
+  if (!plunge) pts.push([parR(phiB) * Math.cos(phiB), parR(phiB) * Math.sin(phiB), 6]);   // the flash
+  else {   // the curl and the detonation (it lands 90-270 degrees on, at 3.6 Rs to 3/4 of where it left)
+    const rB = parR(phiB), rEnd = clamp(7, 3.6, Math.max(3.6, 0.75 * rB));
+    for (let i = 1; i <= 8; i++) {
+      const u = i / 8, nu = phiB + SPAG.spiral * DEG * u, rr = rB + (rEnd - rB) * smoothstep(0, 1, u);
+      pts.push([rr * Math.cos(nu), rr * Math.sin(nu), i === 8 ? 6 : 2.5]);
+    }
   }
-  // the streams: the most bound debris (an ellipse) and the fastest unbound tail (a hyperbola), both from periapsis
-  const dE = MU / (2 * aMin);
-  const eB = 1 - 2 * rp * dE / MU, eU = 1 + 2 * rp * dE / MU;
-  const stream = [];
-  for (let i = 1; i <= 12; i++) {
-    const nb = Math.PI * i / 12;                              // bound: out to apocentre
-    stream.push([rp * (1 + eB) / (1 + eB * Math.cos(nb)), nb, 1.5]);
-    const nu = Math.acos(-1 / eU) * 0.9 * i / 12;            // unbound: along the escaping tail
-    stream.push([rp * (1 + eU) / (1 + eU * Math.cos(nu)), nu, 0.7]);
+  // the stream's fall: curling in from the arc's end towards the disc (it lands 90-270 degrees on, at 4.5-9.5 Rs)
+  const rB = parR(phiB);
+  for (let i = 1; i <= (plunge ? 0 : 8); i++) {
+    const u = i / 8, nu = phiB + SPAG.spiral * DEG * u, rr = rB + (Math.min(rB, 7) - rB) * smoothstep(0, 1, u);
+    pts.push([rr * Math.cos(nu), rr * Math.sin(nu), 1.5]);
   }
-  for (const [rr, nu, w] of stream) pts.push([rr * Math.cos(nu), rr * Math.sin(nu), w]);
   let nearCam = 1e9;
-  for (const [x, y, w] of pts) {
+  for (const [x, y, wt] of pts) {
     const P = v3.add(v3.mul(o.e1, x), v3.mul(o.e2, y));
     nearCam = Math.min(nearCam, v3.len(v3.sub(P, view.cam)));
     const a = view.angles(P);
-    total += w;
-    if (a.inWindow) inside += w; else inside += w * Math.max(0, 1 - a.outBy / 12);
-    if (a.inHolo) holo += w;
+    total += wt;
+    if (a.inWindow) inside += wt * (0.4 + 0.6 * smoothstep(0, EDGE, a.inset)); else inside += wt * 0.4 * Math.max(0, 1 - a.outBy / 12);
+    if (a.inHolo) holo += wt;
   }
   // a stream seen exactly edge-on is a line, and one passing by the ship fills the window: avoid both
   const toCam = v3.norm(view.cam);
   const edge = Math.abs(v3.dot(o.n, toCam));
-  return inside / total - 0.25 * holo / total - (edge < 0.2 ? 0.3 * (0.2 - edge) / 0.2 : 0)
+  return inside / total - 0.8 * holo / total - (edge < 0.2 ? 0.3 * (0.2 - edge) / 0.2 : 0)
     - (nearCam < 32 ? (32 - nearCam) / 32 : 0);
 }
 
@@ -281,7 +347,12 @@ function discInjection(o, rp) {
   return pts;
 }
 
-export const GENERATOR_VERSION = 2;   // 2: the lead-in (LEAD) before the star, so the host's clock means something else
+// 2: the lead-in (LEAD) before the star, so the host's clock means something else; 3: orbits chosen by how the
+// choreography shows (Phase 7), so a seed gives another orbit; 4: the approach APPROACH_EXTRA seconds longer
+export const GENERATOR_VERSION = 4;
+
+/** Seconds added to the star's approach in generator 4 (the user, 14.12.: smaller for longer, the fall speeding up) */
+export const APPROACH_EXTRA = 60;
 
 /** Seconds of the host's event clock before the star's own timeline starts (the user, 13.12.): a quiet lead-in with
  * only the odd glitch on the displays, a warning before anything shows in the sky. Event time tau = host time - LEAD;
@@ -317,8 +388,9 @@ export function skyView(toLocal, camLocal, holos = DEFAULT_HOLOS, win = WINDOW) 
       const d = v3.norm(toWorld(dP));
       const yaw = Math.atan2(-d[0], -d[2]) * 180 / Math.PI, pitch = Math.asin(clamp(d[1], -1, 1)) * 180 / Math.PI;
       const outBy = Math.max(0, Math.abs(yaw) - win.yaw, pitch - win.pitchHi, win.pitchLo - pitch);
+      const inset = Math.min(win.yaw - Math.abs(yaw), win.pitchHi - pitch, pitch - win.pitchLo);   // inside: from the edge
       const inHolo = holos.some((h) => yaw > h[0] && yaw < h[1] && pitch > h[2] && pitch < h[3]);
-      return { yaw, pitch, inWindow: outBy === 0, outBy, inHolo };
+      return { yaw, pitch, inWindow: outBy === 0, outBy, inset, inHolo };
     },
   };
 }
@@ -348,7 +420,7 @@ export function afterglowFrom(p) { return p.jet ? p.jet.start + 40 : p.flarePeak
 
 /** One line for the log and the settings window. */
 export function summarize(p) {
-  return `${p.partial ? 'partial' : 'full'} disruption of a ${p.star.m.toFixed(1)} Msun ${p.star.giant ? 'giant' : 'star'}, `
+  return `${p.partial ? 'partial' : 'full'} disruption of a ${p.star.m.toFixed(1)} Msun ${p.star.giant ? 'giant' : p.star.type === 'WR' ? 'Wolf-Rayet star' : `${p.star.type} star`} (${Math.round(p.star.T)} K), `
     + `jets ${p.jet ? p.jet.mode : 'none'}, afterglow ${(p.afterglow / 60).toFixed(1)} min`;
 }
 

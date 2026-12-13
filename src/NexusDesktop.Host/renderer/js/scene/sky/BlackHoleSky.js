@@ -12,7 +12,7 @@ import * as THREE from '../../three.js';
 // Every look value (size, tilt, colours via the texture, spin, glow, ...) comes from the user's blackhole-settings.txt;
 // this file has no artistic defaults. Missing settings or textures disable the black hole and log why.
 
-const R_IN = 3, R_OUT = 12, R_MARCH = 20;
+const R_IN = 3, R_OUT = 12, R_MARCH = 20;   // R_MARCH: the least the marched radius may be (uRMarch)
 /** One orbit around the hole, in seconds (the stars' drift speed). */
 export const ORBIT_SECONDS = 1200;
 const SHEAR = { none: 0, natural: 1.5, strong: 2.5 };
@@ -73,6 +73,8 @@ export const SKY_FRAGMENT_TEMPLATE = /* glsl */`
   uniform vec3 uCamLocal;             // the viewer in the hole frame
   uniform vec3 uHoleDir;              // world direction to the hole
   uniform float uDist;                // viewer distance, in Schwarzschild radii
+  uniform float uMarchFar;
+  uniform float uRMarch;              // rays are marched inside this radius: just past the viewer, so every ray through the window is
   uniform sampler2D uDisc;
   uniform float uDiscSize;            // texture width in px
   uniform float uDiscFlipY;           // -1 for a KTX2 disc (stored top-down), 1 for a PNG
@@ -195,7 +197,9 @@ export const SKY_FRAGMENT_TEMPLATE = /* glsl */`
       minR = min(minR, r);
       if (r < 1.0) { captured = true; return acc; }              // fell in: the shadow
       if (r > R_MARCH && dot(p, v) > 0.0) break;                 // left the strong field, heading out
-      float dt = clamp(0.09 * r, 0.02, 3.0);
+      // as before inside 16 Rs (the hole, the disc); longer strides out where the field is weak, now that the march reaches
+      // past the viewer (uRMarch)
+      float dt = clamp(0.09 * r + uMarchFar * max(0.0, r - 16.0), 0.02, mix(3.0, 12.0, step(0.001, uMarchFar)));
       vec3 a = -1.5 * h2 * p / pow(r * r, 2.5);
       v += a * (0.5 * dt);
       vec3 pn = p + v * dt;
@@ -240,8 +244,8 @@ export const SKY_FRAGMENT_TEMPLATE = /* glsl */`
     gl_FragColor = vec4(col, 1.0);
     #include <colorspace_fragment>
   }`;
-/** Fills in the radii (R_IN, R_OUT, R_MARCH) as GLSL float literals. */
-export const finishSkyShader = (src) => src.replace(/R_IN/g, R_IN.toFixed(1)).replace(/R_OUT/g, R_OUT.toFixed(1)).replace(/R_MARCH/g, R_MARCH.toFixed(1));
+/** Fills in the radii (R_IN, R_OUT as GLSL float literals; R_MARCH as the uniform uRMarch, which follows the viewer's distance) */
+export const finishSkyShader = (src) => src.replace(/R_IN/g, R_IN.toFixed(1)).replace(/R_OUT/g, R_OUT.toFixed(1)).replace(/R_MARCH/g, 'uRMarch');
 const fragmentShader = finishSkyShader(SKY_FRAGMENT_TEMPLATE);
 
 export class BlackHoleSky {
@@ -262,7 +266,7 @@ export class BlackHoleSky {
       uTime: { value: 0 }, uPixelAngle: { value: 0.001 },
       uOrbit: { value: new THREE.Matrix3() },
       uHole: { value: 0 }, uToLocal: { value: new THREE.Matrix3() }, uCamLocal: { value: new THREE.Vector3() },
-      uHoleDir: { value: new THREE.Vector3(0, 0, -1) }, uDist: { value: 40 },
+      uHoleDir: { value: new THREE.Vector3(0, 0, -1) }, uDist: { value: 40 }, uRMarch: { value: R_MARCH }, uMarchFar: { value: 0.3 },
       uDisc: { value: null }, uDiscSize: { value: 4096 }, uDiscFlipY: { value: 1 },
       uSpinPhaseA: { value: 0 }, uSpinPhaseB: { value: 0 }, uSpinBlend: { value: 0 }, uShear: { value: 0 }, uSpinSign: { value: 1 },
       uBrightness: { value: 1 }, uContrast: { value: 0 }, uRingBoost: { value: 0 }, uFlicker: { value: 0 },
@@ -304,6 +308,9 @@ export class BlackHoleSky {
     u.uToLocal.value.set(right.x, right.y, right.z, n.x, n.y, n.z, ez.x, ez.y, ez.z);
     const dist = R_OUT / Math.tan(s.size / 2 * DEG);   // the disc's width spans 'size' degrees
     u.uDist.value = dist;
+    // 14.12.: the marched sphere reaches just past the viewer. At a fixed 20 Rs its edge showed as a faint arc across the
+    // window (the weak-field ray outside it bends a little differently), and an event's star lost its glow crossing it
+    u.uRMarch.value = Math.max(R_MARCH, dist * 1.02);
     u.uCamLocal.value.copy(f.clone().multiplyScalar(-dist)).applyMatrix3(u.uToLocal.value);
     u.uHoleDir.value.copy(f);
 

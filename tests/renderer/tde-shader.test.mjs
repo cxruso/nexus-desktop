@@ -8,7 +8,7 @@ import { SKY_FRAGMENT_TEMPLATE, finishSkyShader } from '../../src/NexusDesktop.H
 
 test('every patch finds its place in the room\'s sky shader', () => {
   const src = eventFragmentShader();
-  for (const name of ['uniform float uEvT;', 'bool starHit(', 'vec4 debris(', 'vec3 jetSeg(', 'void straightPart(', 'col /= 1.0 + uCapK * lum;'])
+  for (const name of ['uniform float uEvT;', 'bool starHit(', 'vec4 debris(', 'vec3 jetSeg(', 'void straightPart(', 'col /= 1.0 + uCapK * (1.0 - 0.85 * gStarCov) * lum;'])
     assert.ok(src.includes(name), name);
   assert.ok(!/R_(IN|OUT|MARCH)/.test(src), 'radii filled in');
 });

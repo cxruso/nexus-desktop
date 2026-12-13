@@ -17,6 +17,7 @@ import { OutputPass } from '../vendor/three/addons/OutputPass.js';
 import { Look } from './scene/Look.js';
 import { LightMaps } from './scene/LightMaps.js';
 import { SkyEvent } from './scene/sky/events/SkyEvent.js';
+import { ROOM_FLASH } from './scene/sky/events/WindowFlash.js';
 import './scene/objects/basic.js';
 import './scene/objects/drawer.js';
 import './widgets/widgets.js';
@@ -311,6 +312,14 @@ bridge.on('dev', (msg) => {
       const a = String(msg.arg || '').split(/\s+/).map(Number);
       if (msg.arg === 'off' || msg.arg === 'on') bloom.enabled = msg.arg === 'on';
       else if (a.length === 3 && a.every(Number.isFinite)) { [bloom.strength, bloom.radius, bloom.threshold] = a; }
+      loop.invalidate(); break;
+    }
+    case 'roomglow': {   // roomglow <glow> [bounce] [pane]: the flaring disc's light in the room (WindowFlash), for tuning
+      const [g, b, pn] = String(msg.arg || '').split(/\s+/).map(Number);
+      if (Number.isFinite(g)) ROOM_FLASH.glow = g;
+      if (Number.isFinite(b)) ROOM_FLASH.bounce = b;
+      if (Number.isFinite(pn)) ROOM_FLASH.pane = pn;
+      bridge.log('info', `roomglow ${ROOM_FLASH.glow} ${ROOM_FLASH.bounce} ${ROOM_FLASH.pane}`);
       loop.invalidate(); break;
     }
     case 'pick': {   // pick <x> <y>: what a click at these CSS pixels would hit
