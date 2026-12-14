@@ -1,7 +1,8 @@
 // Draws only when needed. Three reasons to draw:
 //   1. invalidate()            something changed (input, data, resize) -> one frame
 //   2. animators               camera transitions, hover fades -> frames until they report done
-//   3. ambient animation       only in lifecycle state 'active' and if enabled; at ambientFps
+//   3. ambient animation       only in lifecycle state 'active' and if enabled; at ambientFps. ambientForced (a sky
+//                              event's showcase, D89) runs it in 'static' too and when it is not enabled
 // In 'hidden'/'suspended' nothing is drawn; changes are remembered and drawn when visible again.
 //
 // Pacing: frames are drawn on every N-th display refresh, N chosen so refresh/N is closest to the target rate,
@@ -17,6 +18,7 @@ export class RenderLoop {
     this.maxFps = 60;
     this.ambientFps = 30;
     this.ambientEnabled = true;
+    this.ambientForced = false;    // a showcase the user started animates with ambient animation off (D89)
     this.refreshMs = 1000 / 60;    // measured display refresh period (updated from consecutive rAF callbacks)
     this.lastCallback = 0;
     this.intervals = [];
@@ -38,7 +40,13 @@ export class RenderLoop {
   }
 
   get visible() { return this.state === 'active' || this.state === 'static'; }
-  get ambientRunning() { return this.state === 'active' && this.ambientEnabled && this.ambient.size > 0; }
+  get ambientRunning() {
+    const f = this.ambientForced;
+    return (this.state === 'active' || (f && this.state === 'static')) && (this.ambientEnabled || f) && this.ambient.size > 0;
+  }
+
+  /** A showcase animates although ambient animation is off here (D89). */
+  forceAmbient(on) { if (this.ambientForced === on) return; this.ambientForced = on; this.request(); }
 
   setState(state) {
     this.state = state;

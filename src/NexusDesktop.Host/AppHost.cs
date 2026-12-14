@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using NexusDesktop.Core;
@@ -7,6 +8,7 @@ using NexusDesktop.Core.Config;
 using NexusDesktop.Core.Input;
 using NexusDesktop.Core.Lifecycle;
 using NexusDesktop.Core.Logging;
+using NexusDesktop.Core.SkyEvents;
 using NexusDesktop.Core.Telemetry;
 using NexusDesktop.Host.Bridge;
 using NexusDesktop.Host.Diagnostics;
@@ -111,7 +113,7 @@ internal sealed class AppHost : Form
             new HudLayoutStore(Path.Combine(_opt.Paths.DataDir, "hud-layout.json")), () => _renderer.Views);
         _renderer.MessageReceived = _bridge.OnMessage;
         // the rare sky events (D84/D85): scheduled and timed here, generated and drawn by the pages
-        _sky = new SkyEventService(Path.Combine(_opt.Paths.DataDir, "sky-events.json"), () => _renderer.Views);
+        _sky = new SkyEventService(Path.Combine(_opt.Paths.DataDir, "sky-events.json"), () => _renderer.Views, () => _config);
         _bridge.SkyEventInfoReceived = _sky.OnInfo;
         _renderer.CommandWindowClosed = () => _lifecycle.SetCommandMonitor(null);
         _bridge.ExitCommandModeRequested = () => _lifecycle.SetCommandMonitor(null);
@@ -167,6 +169,7 @@ internal sealed class AppHost : Form
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
         _pauseItem = new ToolStripMenuItem("Pause room (show normal desktop)", null, (_, _) => TogglePause());
         menu.Items.Add(_pauseItem);
+        menu.Items.Add(SkyEventMenu());
         if (_opt.PerUserData)
         {
             // D69: per-user, off until switched on here; the tick is read from Windows each time the menu opens, so a
@@ -184,6 +187,49 @@ internal sealed class AppHost : Form
         menu.Items.Add("Exit", null, (_, _) => ExitApp("tray menu"));
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ToggleCommandMode();
+    }
+
+    /// <summary>The tray's "Sky event" submenu (D84/D89): showcases, and the switches. Filled each time it opens.</summary>
+    ToolStripMenuItem SkyEventMenu()
+    {
+        var root = new ToolStripMenuItem("Sky event");
+        root.DropDownItems.Add("-");   // a placeholder, so the arrow shows; replaced when it opens
+        root.DropDownOpening += (_, _) =>
+        {
+            var items = root.DropDownItems;
+            items.Clear();
+            var cur = _sky.Current;
+            var last = cur == null && _sky.State.History.Count > 0 ? _sky.State.History[^1] : null;
+            items.Add(new ToolStripMenuItem(_sky.StatusText()) { Enabled = false });
+            items.Add(new ToolStripSeparator());
+            items.Add(new ToolStripMenuItem("Start a showcase", null, (_, _) => StartShowcase(null)));
+            items.Add(new ToolStripMenuItem("Start from seed…", null, (_, _) => StartShowcaseFromSeed()));
+            if (last != null) items.Add(new ToolStripMenuItem($"Replay the last event (seed {last.Seed})", null, (_, _) => StartShowcase(last.Seed, last.Options)));
+            if (cur != null) items.Add(new ToolStripMenuItem($"Cancel the {(cur.Showcase ? "showcase" : "event")} (seed {cur.Seed})", null, (_, _) => _sky.Cancel(" from the tray")));
+            items.Add(new ToolStripSeparator());
+            var natural = new ToolStripMenuItem("Natural events", null, (_, _) => _sky.SetNatural(_sky.State.NaturalOff)) { Checked = !_sky.State.NaturalOff };
+            natural.ToolTipText = "Rare events by themselves, every 8 to 16 hours of desktop time. Off: a running one still finishes.";
+            items.Add(natural);
+            var skip = new ToolStripMenuItem("Showcase skips the lead-in", null, (_, _) => _sky.SetShowcaseSkipsLeadIn(!_sky.State.ShowcaseSkipsLeadIn)) { Checked = _sky.State.ShowcaseSkipsLeadIn };
+            skip.ToolTipText = "Start a showcase just before the star appears, without the two minutes of glitches first.";
+            items.Add(skip);
+        };
+        return root;
+    }
+
+    void StartShowcase(int? seed, SkyEventOptions options = null)
+    {
+        try { _sky.StartShowcase(seed, options, from: " from the tray"); }
+        catch (Exception ex) when (ex is ArgumentException) { Notify("Sky event", ex.Message, ToolTipIcon.Warning); }
+    }
+
+    void StartShowcaseFromSeed()
+    {
+        var last = _sky.Current?.Seed ?? (_sky.State.History.Count > 0 ? _sky.State.History[^1].Seed : (int?)null);
+        var text = Settings.TextPrompt.Ask(null, "Sky event", "Seed (a whole number from 1 to 2000000000):", last?.ToString(CultureInfo.InvariantCulture));
+        if (text == null) return;
+        if (int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seed) && seed > 0) StartShowcase(seed);
+        else Notify("Sky event", $"\"{text.Trim()}\" is not a seed: a whole number from 1 to 2000000000.", ToolTipIcon.Warning);
     }
 
     void RegisterHotkeys()
@@ -209,7 +255,7 @@ internal sealed class AppHost : Form
     void ShowSettings()
     {
         if (_settings is { IsDisposed: false }) { _settings.WindowState = FormWindowState.Normal; _settings.Activate(); return; }
-        _settings = new Settings.SettingsForm(() => _config, ModelScreens(), _store, _opt.Paths.IconsDir, CustomIconsDir, _opt.Paths.AssetsDir, ApplySettingsAsync);
+        _settings = new Settings.SettingsForm(() => _config, ModelScreens(), _store, _opt.Paths.IconsDir, CustomIconsDir, _opt.Paths.AssetsDir, ApplySettingsAsync, _sky);
         _settings.FormClosed += (_, _) => _settings = null;
         _settings.Show();
         _settings.Activate();

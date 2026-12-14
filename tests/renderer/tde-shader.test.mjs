@@ -8,7 +8,7 @@ import { SKY_FRAGMENT_TEMPLATE, finishSkyShader } from '../../src/NexusDesktop.H
 
 test('every patch finds its place in the room\'s sky shader', () => {
   const src = eventFragmentShader();
-  for (const name of ['uniform float uEvT;', 'bool starHit(', 'vec4 debris(', 'vec3 jetSeg(', 'void straightPart(', 'col /= 1.0 + uCapK * (1.0 - 0.85 * gStarCov) * lum;'])
+  for (const name of ['uniform float uEvT;', 'bool starHit(', 'vec3 jetSeg(', 'void straightPart(', 'col /= 1.0 + uCapK * (1.0 - 0.85 * gStarCov) * lum;'])
     assert.ok(src.includes(name), name);
   assert.ok(!/R_(IN|OUT|MARCH)/.test(src), 'radii filled in');
 });
@@ -16,4 +16,9 @@ test('every patch finds its place in the room\'s sky shader', () => {
 test('the room\'s own shader has no event code', () => {
   const base = finishSkyShader(SKY_FRAGMENT_TEMPLATE);
   assert.ok(!base.includes('uEvT') && !base.includes('jetSeg'));
+});
+
+test('the debris stream is gone with the endings that had one (Phase 6, D89)', () => {
+  const src = eventFragmentShader();
+  assert.ok(!/uDeb|uOrb(N|E1|E2)\b|uMap|debris\(/.test(src));
 });

@@ -2,7 +2,6 @@ import * as THREE from '../../../three.js';
 import * as bridge from '../../../bridge.js';
 import { generate, skyView, hostOptions, stageAt, afterglowFrom, summarize, interferenceSchedule, smoothstep, GENERATOR_VERSION, LEAD } from './tde-generator.js';
 import { prepare, apply, BLAST, FLARE_LOOK } from './tde-timeline.js';
-import { Debris } from './tde-debris.js';
 import { eventFragmentShader, eventUniforms } from './tde-shader.js';
 import { ScreenInterference } from './ScreenInterference.js';
 import { WindowFlash, ROOM_FLASH } from './WindowFlash.js';
@@ -17,7 +16,10 @@ import { WindowFlash, ROOM_FLASH } from './WindowFlash.js';
 // Cost: with no event nothing of this exists beyond this object: the sky keeps its own shader, nothing is registered
 // with the render loop. While an event runs, this object is an ambient animator; the sky's event variant is compiled
 // in the background (during the lead-in) and swapped in when the star's timeline starts, so the switch never stalls a
-// frame; from then the debris map is redrawn each ambient frame. All of it is released when the event ends.
+// frame; from then its uniforms are set each ambient frame. All of it is released when the event ends.
+
+/** A cancelled event fades back to the sky's own look over this long (D84: 10-20 s, not a cut). */
+const FADE_MS = 12000;
 
 export class SkyEvent {
   constructor({ loop, renderer, camera, scene }) {
@@ -27,11 +29,12 @@ export class SkyEvent {
     this.received = 0;       // performance.now() when it came
     this.params = null;      // the generated event (for msg.id)
     this.stage = null;
-    this.live = null;        // once compiled: { id, material, base, uniforms, debris, shown, shownAt }
+    this.live = null;        // once compiled: { id, material, base, uniforms, shown, shownAt }
     this.starting = null;    // the id whose shader is compiling
     this.lastTau = 0;
     this.failedId = null;    // an event this page could not draw (logged once)
     this.armedFor = null;    // the id whose interference was set up (or found already over)
+    this.fade = null;        // cancelled early: { L, params, tau, from } while it fades back to the sky's own (Phase 6)
     this.flash = new WindowFlash({ scene, renderer, camera });   // the blast's light through the window (Phase 7)
     this.interference = new ScreenInterference({ scene, camera, renderer });   // lead-in and stages A-B only (D88)
     this.interference.onGlitch = (g, on) => bridge.log('info', `sky event ${this.msg ? this.msg.id : '-'}: glitch at ${g.at.toFixed(1)} s, ${(g.dur * 1000).toFixed(0)} ms, ${on || 'no display in view'}`);
@@ -45,17 +48,22 @@ export class SkyEvent {
   /** From the host: the running event, or none. */
   onMessage(ev) {
     if (!ev) {
+      if (this.fade) return;   // already fading out
       if (this.msg) bridge.log('info', `sky event ${this.msg.id}: over`);
-      this.stop();
-      this.msg = null; this.params = null; this.stage = null;
+      // ended early (cancelled) while drawn: fade back to the sky's own look instead of cutting (FADE_MS); a natural
+      // end has faded already (the timeline's last 90 s)
+      const L = this.live;
+      if (L && L.shown && this.params && this.tau < this.params.end - 2) this.beginFade();
+      else this.stop();
+      this.msg = null; this.stage = null;
+      if (!this.fade) { this.params = null; this.loop.forceAmbient(false); }   // fading: as forced as before, to its end
       return;
     }
+    if (this.fade) this.stop();   // a new event: the fading one goes at once
     if (this.msg && this.msg.id !== ev.id) { this.stop(); this.params = null; this.stage = null; }
-    const before = this.tau;
+    this.loop.forceAmbient(!!ev.animate);   // a showcase animates with ambient animation off (D89)
     this.msg = ev;
     this.received = performance.now();
-    // a jump (seek, a long hidden spell) starts the debris solver afresh
-    if (this.live && Math.abs(this.tau - before) > 5) this.live.debris.reset();
     this.update();
   }
 
@@ -100,7 +108,7 @@ export class SkyEvent {
   async start() {
     const m = this.msg, p = this.params, sky = this.sky;
     this.starting = m.id;
-    let material = null, debris = null;
+    let material = null;
     try {
       const t0 = performance.now();
       const uniforms = { ...sky.uniforms, ...eventUniforms() };   // the sky's own uniform objects, shared
@@ -110,9 +118,7 @@ export class SkyEvent {
         uniforms, vertexShader: base.vertexShader, fragmentShader: eventFragmentShader(),
         side: base.side, depthWrite: base.depthWrite, depthTest: base.depthTest, fog: false,
       });
-      debris = new Debris(this.renderer);
-      debris.setEvent(p);
-      this.frame(uniforms, debris, Math.max(0, this.tau), 0);
+      this.frame(uniforms, Math.max(0, this.tau), 0);
       // compile on a stand-in mesh: the sky keeps its own shader until this one is ready
       const probe = new THREE.Mesh(sky.mesh.geometry, material);
       probe.frustumCulled = false;
@@ -126,17 +132,15 @@ export class SkyEvent {
       finally { this.renderer.setRenderTarget(prev); }
       await ready;
       if (!this.msg || this.msg.id !== m.id || this.sky !== sky || this.params !== p) throw new Error('superseded');
-      this.live = { id: m.id, material, base, uniforms, debris, shown: false, shownAt: -1e9 };
+      this.live = { id: m.id, material, base, uniforms, shown: false, shownAt: -1e9 };
       bridge.log('info', `sky event ${m.id}: shader ready in ${(performance.now() - t0).toFixed(0)} ms${this.tau < 0 ? `, the star in ${(-this.tau).toFixed(0)} s` : ''}`);
       if (this.tau >= 0) this.show();
-      if (p.spag.plunge) {
-        const id = m.id;
-        this.flash.arm(sky.uniforms.uHoleDir.value.clone().normalize()).then(
-          (ms) => { if (ms >= 0) bridge.log('info', `sky event ${id}: the blast's light through the window ready in ${ms.toFixed(0)} ms`); },
-          (e) => bridge.log('warn', `sky event ${id}: no light through the window: ${e && e.message || e}`));
-      }
+      const id = m.id;
+      this.flash.arm(sky.uniforms.uHoleDir.value.clone().normalize()).then(
+        (ms) => { if (ms >= 0) bridge.log('info', `sky event ${id}: the blast's light through the window ready in ${ms.toFixed(0)} ms`); },
+        (e) => bridge.log('warn', `sky event ${id}: no light through the window: ${e && e.message || e}`));
     } catch (e) {
-      material?.dispose(); debris?.dispose();
+      material?.dispose();
       if (e.message !== 'superseded') {
         this.failedId = m.id;
         bridge.log('error', `sky event ${m.id}: cannot be drawn: ${e && e.stack || e}`);
@@ -154,7 +158,7 @@ export class SkyEvent {
     // an event that starts drawing mid-way (the page reloaded, and the shader needed ~2 s to compile) fades in
     // instead of popping up; one that starts at its beginning has its own slow start
     L.shownAt = this.tau > 3 ? performance.now() : -1e9;
-    this.frame(L.uniforms, L.debris, this.tau, L.shownAt > 0 ? 0 : 1);
+    this.frame(L.uniforms, this.tau, L.shownAt > 0 ? 0 : 1);
     this.sky.mesh.material = L.material;
     L.shown = true;
     this.loop.invalidate();
@@ -167,7 +171,6 @@ export class SkyEvent {
     if (!L || !L.shown) return;
     if (this.sky && this.sky.mesh.material === L.material) this.sky.mesh.material = L.base;
     L.shown = false;
-    L.debris.reset();
     this.flash.set(null, 0); this.flash.glow(null, 0);
     this.loop.invalidate();
   }
@@ -182,8 +185,17 @@ export class SkyEvent {
       (e) => bridge.log('warn', `sky event ${m.id}: no interference: ${e && e.message || e}`));
   }
 
+  /** A cancelled event fades out over FADE_MS where it stands (its clock stopped), then stop(). */
+  beginFade() {
+    this.fade = { L: this.live, params: this.params, tau: this.tau, from: performance.now() };
+    this.interference.disarm();
+    this.armedFor = null;
+    bridge.log('info', `sky event ${this.live.id}: cancelled at ${this.fade.tau.toFixed(0)} s, fading out over ${FADE_MS / 1000} s`);
+  }
+
   /** Puts the sky's own shader back and releases everything the event made. */
   stop() {
+    if (this.fade) { this.params = null; this.fade = null; if (!this.msg) this.loop.forceAmbient(false); }
     this.loop.removeAmbient(this);
     this.interference.disarm();
     this.flash.disarm();
@@ -193,13 +205,19 @@ export class SkyEvent {
     this.live = null;
     if (this.sky && this.sky.mesh.material === L.material) this.sky.mesh.material = L.base;
     L.material.dispose();
-    L.debris.dispose();
     this.loop.invalidate();
     bridge.log('info', `sky event ${L.id}: stopped drawing; the sky's own shader is back`);
   }
 
   /** Ambient animation: moves the event to the current event time (the render loop draws right after). */
   ambient() {
+    const F = this.fade;
+    if (F) {
+      const k = 1 - smoothstep(0, FADE_MS, performance.now() - F.from);
+      if (k <= 0 || this.live !== F.L) { this.stop(); return; }
+      this.frame(F.L.uniforms, F.tau, k * smoothstep(0, 1500, performance.now() - F.L.shownAt));
+      return;
+    }
     if (!this.params || !this.msg) return;
     const tau = this.tau, L = this.live;
     // armed from here, not at generation: the room's displays exist by the first ambient frame
@@ -207,14 +225,13 @@ export class SkyEvent {
     this.interference.update(tau);
     if (L && !L.shown && tau >= 0) this.show();
     else if (L && L.shown && tau < 0) this.hide();   // only a dev seek goes back into the lead-in
-    if (L && L.shown) this.frame(L.uniforms, L.debris, tau, smoothstep(0, 1500, performance.now() - L.shownAt));
+    if (L && L.shown) this.frame(L.uniforms, tau, smoothstep(0, 1500, performance.now() - L.shownAt));
     else this.logStage(tau);
   }
 
-  frame(uniforms, debris, tau, presence = 1) {
+  frame(uniforms, tau, presence = 1) {
     const p = this.params;
-    if (tau > p.spag.ta && !p.spag.plunge) debris.update(tau);   // before the star starts shedding there is no stream, and the map is not sampled
-    apply(uniforms, p, tau, debris.target.texture, uniforms.uPixelAngle.value, presence);
+    apply(uniforms, p, tau, uniforms.uPixelAngle.value, presence);
     if (this.flash.ready) {
       // the blast (its colour and envelope, from the sky's uniforms), then a warm trace of the hot patch it leaves
       const bl = p.blast || BLAST, b = uniforms.uBlastCol.value, bm = Math.max(b.x, b.y, b.z);

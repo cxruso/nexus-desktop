@@ -4,7 +4,7 @@
 // SkyEventEngine.GeneratorVersion with it.
 // Units: Schwarzschild radius Rs = 1, c = 1, so GM = 0.5. Physical time t in Rs/c; event time tau in seconds.
 // (tde-spaghetti.js imports this module too: neither uses the other's exports while loading, so the cycle is safe.)
-import { SPAG } from './tde-spaghetti.js';
+import { SPAG, capturePath, landing } from './tde-spaghetti.js';
 
 export const MU = 0.5;
 const RSUN_CM = 6.957e10, RS_PER_MSUN_CM = 2.953e5;
@@ -50,17 +50,18 @@ export function parabolaTime(q, r) {
 /**
  * The star types (Phase 7, the user: colours from deep red to Wolf-Rayet blue). w: how often (for variety, not how common
  * they are: real populations are almost all red dwarfs); m: mass range (Msun); T: temperature range (K), m and T rising
- * together within a type; R: radius range (Rsun) where not from the mass; glow: the corona's brightness, times.
+ * together within a type; R: radius range (Rsun) where not from the mass; glow: the corona's brightness, times; wind:
+ * how clumpy and streaky the corona is (tde-shader.js starGlow; section 6: the hottest have the strongest winds).
  */
 export const STAR_TYPES = [
-  { name: 'M', w: 0.17, m: [0.25, 0.6], T: [2700, 3800], glow: 0.85 },
-  { name: 'K', w: 0.17, m: [0.6, 0.9], T: [3900, 5200], glow: 0.9 },
-  { name: 'G', w: 0.13, m: [0.9, 1.15], T: [5300, 6000], glow: 1 },
-  { name: 'F/A', w: 0.17, m: [1.15, 2.8], T: [6200, 10000], glow: 1 },
-  { name: 'B', w: 0.16, m: [2.8, 15], T: [10500, 28000], glow: 1.25 },
-  { name: 'O', w: 0.09, m: [15, 40], T: [30000, 45000], R: [6, 12], glow: 1.7 },
-  { name: 'WR', w: 0.05, m: [10, 25], T: [50000, 110000], R: [1, 4], glow: 2.6 },
-  { name: 'giant', w: 0.06, giant: true, m: [0.9, 3], T: [3500, 4900], R: [8, 40], glow: 1.1 },
+  { name: 'M', w: 0.17, m: [0.25, 0.6], T: [2700, 3800], glow: 0.85, wind: 0.3 },
+  { name: 'K', w: 0.17, m: [0.6, 0.9], T: [3900, 5200], glow: 0.9, wind: 0.3 },
+  { name: 'G', w: 0.13, m: [0.9, 1.15], T: [5300, 6000], glow: 1, wind: 0.3 },
+  { name: 'F/A', w: 0.17, m: [1.15, 2.8], T: [6200, 10000], glow: 1, wind: 0.35 },
+  { name: 'B', w: 0.16, m: [2.8, 15], T: [10500, 28000], glow: 1.25, wind: 0.55 },
+  { name: 'O', w: 0.09, m: [15, 40], T: [30000, 45000], R: [6, 12], glow: 1.7, wind: 0.8 },
+  { name: 'WR', w: 0.05, m: [10, 25], T: [50000, 110000], R: [1, 4], glow: 2.6, wind: 1 },
+  { name: 'giant', w: 0.06, giant: true, m: [0.9, 3], T: [3500, 4900], R: [8, 40], glow: 1.1, wind: 0.45 },
 ];
 /** A type by its weight; giant: true only the giant, false never it, null either. */
 function pickStarType(r, giant) {
@@ -96,7 +97,11 @@ export function blackbody(T) {
 
 /**
  * view: { cam: [x,y,z] in the hole frame, toWorld(p) -> world direction from the seat, window: {yaw, pitchLo, pitchHi}, holos: [...] }
- * opts: { massMode: 'big'|'small', jets: 'auto'|'off'|'aligned'|'tilted'|'facing', partial: bool|null, giant: bool|null }
+ * opts: { massMode: 'big'|'small', jets: 'auto'|'off'|'aligned'|'tilted'|'facing', partial: bool|null, giant: bool|null,
+ *   type: a STAR_TYPES name (a showcase's star; overrides giant), afterglow: 'short'|'long', blast: 'normal'|'big',
+ *   from: 'left'|'right'|'above'|'below' (the side of the hole the star comes in from, entrySide) }
+ * (partial true gives the fainter flare, false the brighter: since the plunge (D89) the star goes in whole either way,
+ * and the share of it torn off only sets how much gas comes back.) Without options a seed's event is unchanged.
  */
 export function generate(seed, view, opts = {}) {
   const r = rng(seed);
@@ -108,7 +113,9 @@ export function generate(seed, view, opts = {}) {
 
   // ---- star: a type first (STAR_TYPES: weighted for variety, not by how common they are), then within it, from a
   // conditioned population (a visible disruption; a type whose stars are too small for one is placed as close as allowed)
-  let type = pickStarType(r, opts.giant), star, rt, beta, rp, tries = 0;
+  const chosen = opts.type ? STAR_TYPES.find((t) => t.name === opts.type) : null;
+  const drawn = pickStarType(r, opts.giant);   // drawn even when chosen: the seed's later draws stay where they were
+  let type = chosen || drawn, star, rt, beta, rp, tries = 0;
   for (;;) {
     tries++;
     const giant = !!type.giant, u = r();   // u: where in its type (mass and temperature together: a gradient)
@@ -127,10 +134,13 @@ export function generate(seed, view, opts = {}) {
     if (rp >= 4.5 && rp <= 40) break;
     if (tries > 80) {
       // a full disruption asked for (a showcase) of a type too small to give one: another type
-      if (opts.partial === false && opts.giant !== true && clamp(rp, 4.5, 40) * 1.05 > rt) { const was = type; while (type === was) type = pickStarType(r, opts.giant); tries = 0; continue; }
+      if (opts.partial === false && opts.giant !== true && !chosen && clamp(rp, 4.5, 40) * 1.05 > rt) { const was = type; while (type === was) type = pickStarType(r, opts.giant); tries = 0; continue; }
       // too small to be torn apart here (it would be swallowed whole: red dwarfs, Wolf-Rayets): its pass placed where
       // its swing round the hole can be seen, not skimming the inner disc (plunging, every star goes in whole anyway)
-      rp = rp < 4.5 ? lerp(6, 10, r()) : clamp(rp, 4.5, 40); beta = rt / rp; break;
+      rp = rp < 4.5 ? lerp(6, 10, r()) : clamp(rp, 4.5, 40); beta = rt / rp;
+      // a showcase's flare choice still holds (it only sets how much gas comes back: D89)
+      if (opts.partial === false) beta = Math.max(beta, 1.05); else if (opts.partial === true) beta = clamp(beta, 0.72, 0.88);
+      break;
     }
   }
   const stripped = smoothstep(0.6, 1.0, beta);          // < 1: partial disruption, a core survives
@@ -144,7 +154,7 @@ export function generate(seed, view, opts = {}) {
   // a cool star's colour has less light in it at the same peak (red carries little luminance): as bright to the eye
   const lumC = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
   const surface = clamp(5 * Math.pow(star.T / 5800, 0.6), 3.5, type.name === 'WR' ? 24 : 14) * (star.T < 6000 ? Math.sqrt(0.9 / Math.max(0.3, lumC)) : 1);
-  const glow = type.glow;
+  const glow = type.glow, wind = type.wind;
 
   // ---- timing (event seconds)
   // periapsis passage and the start radius as before v4; they set the speed (k), and the star then starts APPROACH_EXTRA
@@ -157,6 +167,9 @@ export function generate(seed, view, opts = {}) {
   let lo = rStart0, hi = rStart0 * 6;
   for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (k * parabolaTime(rp, mid) < tauP) lo = mid; else hi = mid; }
   const rStart = lo;
+  // the star's path (tde-spaghetti.js, generator 5): its own orbit, caught and spiralling in over `turn` degrees
+  const turn = lerp(SPAG.turn[0], SPAG.turn[1], r());
+  const path = capturePath(rp, k, tauP, turn);
   // first fallback: later for big, loosely bound stars (t_min ~ M^1/2 R^3/2 / m), mapped into 45 - 100 s
   const tminRel = Math.pow(star.R, 1.5) / star.m;
   const fallbackDelay = clamp(62 * Math.pow(tminRel, 0.12) * lerp(0.9, 1.1, r()), 45, 100);
@@ -171,9 +184,25 @@ export function generate(seed, view, opts = {}) {
     let e1 = v3.norm(v3.cross(n, randomUnit(r)));
     const e2 = v3.cross(n, e1);
     const cand = { n, e1, e2 };
-    const s = scoreOrbit(cand, rp, k, tauP, aMin, view);
+    const s = scoreOrbit(cand, path, tauP, view);
     if (!best || s > best.s) best = { ...cand, s };
     if (s > 0.92 && i > 60) break;
+  }
+  // a showcase's side (opts.from): if the seed's own path comes in from elsewhere, the best path from that side, from
+  // a stream of its own (the seed's later draws, jets and afterglow, stay the same). Left and right are as well shown as
+  // the seed's own; from above or below, a big star's path can run mostly outside the low window (measured, D91): then
+  // the seed's own path stays, and the summary says where it came from.
+  if (opts.from && entrySide(best, path, view) !== opts.from) {
+    const r2 = rng((seed ^ 0x2c1b3c6d) >>> 0);
+    let pick = null;
+    for (let i = 0; i < 4000; i++) {
+      const n = randomUnit(r2), e1 = v3.norm(v3.cross(n, randomUnit(r2))), cand = { n, e1, e2: v3.cross(n, e1) };
+      if (entrySide(cand, path, view) !== opts.from) continue;
+      const sc = scoreOrbit(cand, path, tauP, view);
+      if (!pick || sc > pick.s) pick = { ...cand, s: sc };
+      if (sc > 0.92 && i > 120) break;
+    }
+    if (pick && pick.s >= Math.min(0.55, best.s)) best = pick;
   }
 
   // ---- debris particles: frozen-in energies across the star, released at periapsis
@@ -215,7 +244,9 @@ export function generate(seed, view, opts = {}) {
   const flareHeat = clamp(0.35 + 0.25 * flarePeak + 0.1 * r(), 0.3, 0.85);
   // afterglow, 5 - 30 minutes: longer for more stripped mass, with a random part. The particle histogram's own tail is
   // cut short by the enlarged energy spread, so the decay shape is an analytic t^-5/3 stretched to this length (timeline)
-  const afterglow = Math.round(300 + 1500 * clamp(0.3 * Math.log10(1 + star.m * stripped * 4) + 0.55 * r() * r() + 0.1 * r(), 0, 1));
+  const ag = clamp(0.3 * Math.log10(1 + star.m * stripped * 4) + 0.55 * r() * r() + 0.1 * r(), 0, 1);
+  // a showcase can ask for a short (5-10 min) or long (20-30 min) one: the same draw, within that range
+  const afterglow = Math.round(opts.afterglow === 'short' ? 300 + 300 * ag : opts.afterglow === 'long' ? 1200 + 600 * ag : 300 + 1500 * ag);
 
   // ---- jets: more likely with a fast-spinning hole and a strong flare
   // about 1 event in 5 (the user, Phase 2 gate): stronger flares and faster spins are likelier
@@ -238,11 +269,11 @@ export function generate(seed, view, opts = {}) {
   const inj = discInjection(best, rp);
 
   return {
-    seed, massMode, M, spin, star: { ...star, colour, surface, glow, realRadius, drawnRadius },
+    seed, massMode, M, spin, star: { ...star, colour, surface, glow, wind, realRadius, drawnRadius },
     rt, beta, rp, stripped, partial, k, tauP, rStart, dE, aMin, fallbackDelay,
-    orbit: { n: best.n, e1: best.e1, e2: best.e2, score: best.s },
+    orbit: { n: best.n, e1: best.e1, e2: best.e2, score: best.s, from: entrySide(best, path, view) }, turn, path,
     particles, N, mdot, flarePeak, flareHeat, flarePeakAt: peakAt, afterglow,
-    end: peakAt + afterglow, jetChance, jet, inj, tries,
+    end: peakAt + afterglow, jetChance, jet, inj, tries, blastMode: opts.blast || null,
     interference: { rate: lerp(0.05, 0.12, r()), seed: Math.floor(r() * 1e9) },
   };
 }
@@ -257,40 +288,47 @@ function smooth(a, w) {
 }
 
 /**
- * How well the encounter shows in the window (Phase 7: by the choreography of tde-spaghetti.js, not the physical
- * fly-by): the star's way in (weight 1), the shedding arc (most), the flash at its end, and the stream's fall to the
- * disc. Points well inside the window count fully, points within EDGE degrees of its edge partly, points outside less
- * the further out; points behind a side panel count against it.
+ * How well the encounter shows in the window (Phase 7: by the plunge of tde-spaghetti.js, not the physical fly-by):
+ * the star's way in on its orbit (weight 1), the swing round the hole (most), the curl in and the detonation where it
+ * enters the disc (the flash's weight). Points well inside the window count fully, points within EDGE degrees of its
+ * edge partly, points outside less the further out; points behind a side panel count against it.
  */
 const EDGE = 4;
-function scoreOrbit(o, rp, k, tauP, aMin, view) {
+/**
+ * The side of the hole the star comes in from, as seen from the seat (D91): where its first point (tau 0) lies, by the
+ * larger of its sideways and up-down offsets from the hole, the up-down one counted double (the window is wide and low,
+ * so a path from above or below is one that comes down or up through it).
+ */
+export function entrySide(o, path, view) {
+  const a = view.angles(v3.add(v3.mul(o.e1, path.X[0]), v3.mul(o.e2, path.Y[0]))), h = view.angles([0, 0, 0]);
+  const dx = h.yaw - a.yaw, dy = 2 * (a.pitch - h.pitch);   // yaw grows to the left
+  return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'above' : 'below');
+}
+
+function scoreOrbit(o, path, tauP, view) {
   let inside = 0, total = 0, holo = 0;
-  const pts = [];
-  // the arc: it starts where the star's natural angular speed h / r^2 / k (h = sqrt(rp), GM 0.5) has grown to
-  // arc / shed, and runs `arc` degrees on (as choreograph() finds it)
-  const DEG = Math.PI / 180, w = SPAG.arc * DEG / SPAG.shed, plunge = SPAG.ending === 'plunge';
-  // plunging (SPAG.ending): the way in on its orbit to 40 degrees before periapsis, the swing round the hole (most) up to
-  // where it leaves the orbit, the curl in and the detonation where it enters the disc (the flash's weight)
-  const rA = Math.sqrt(Math.sqrt(rp) / (k * w));
-  const phiA = plunge ? -40 * DEG : rA > rp ? -Math.acos(clamp(2 * rp / rA - 1, -1, 1)) : 0;
-  const phiB = plunge ? SPAG.depart * DEG : Math.min(phiA + SPAG.arc * DEG, 110 * DEG);
-  const D = Math.tan(phiA / 2), ta = tauP + k * Math.sqrt(2 * rp ** 3 / MU) * (D + D * D * D / 3);
-  for (let tau = 0; tau < ta; tau += 8) { const p = parabola(rp, (tau - tauP) / k); pts.push([p.x, p.y, 1]); }
-  const parR = (nu) => 2 * rp / (1 + Math.cos(nu));
-  for (let i = 0; i <= 10; i++) { const nu = phiA + (phiB - phiA) * i / 10; pts.push([parR(nu) * Math.cos(nu), parR(nu) * Math.sin(nu), 3]); }
-  if (!plunge) pts.push([parR(phiB) * Math.cos(phiB), parR(phiB) * Math.sin(phiB), 6]);   // the flash
-  else {   // the curl and the detonation (it lands 90-270 degrees on, at 3.6 Rs to 3/4 of where it left)
-    const rB = parR(phiB), rEnd = clamp(7, 3.6, Math.max(3.6, 0.75 * rB));
-    for (let i = 1; i <= 8; i++) {
-      const u = i / 8, nu = phiB + SPAG.spiral * DEG * u, rr = rB + (rEnd - rB) * smoothstep(0, 1, u);
-      pts.push([rr * Math.cos(nu), rr * Math.sin(nu), i === 8 ? 6 : 2.5]);
-    }
+  const pts = [], DEG = Math.PI / 180, { T, X, Y, TH } = path;
+  // its path (tde-spaghetti.js) to where it detonates (landing: on the disc, if it can): the way in every 8 s to 40
+  // degrees before periapsis (weight 1), the swing to 90 degrees past it every 13 degrees (3), the spiral in every 25
+  // degrees (2.5), the detonation (6; less where it would not be on the disc)
+  const land = landing(path, o, tauP);
+  let nextT = -1, nextTh = -40 * DEG;
+  for (let i = 0; i < land.i; i++) {
+    if (TH[i] < -40 * DEG) { if (T[i] >= nextT) { pts.push([X[i], Y[i], 1]); nextT = T[i] + 8; } continue; }
+    if (TH[i] >= nextTh) { pts.push([X[i], Y[i], TH[i] <= 90 * DEG ? 3 : 2.5]); nextTh = TH[i] + (TH[i] < 90 * DEG ? 13 : 25) * DEG; }
   }
-  // the stream's fall: curling in from the arc's end towards the disc (it lands 90-270 degrees on, at 4.5-9.5 Rs)
-  const rB = parR(phiB);
-  for (let i = 1; i <= (plunge ? 0 : 8); i++) {
-    const u = i / 8, nu = phiB + SPAG.spiral * DEG * u, rr = rB + (Math.min(rB, 7) - rB) * smoothstep(0, 1, u);
-    pts.push([rr * Math.cos(nu), rr * Math.sin(nu), 1.5]);
+  pts.push([X[land.i], Y[land.i], land.inDisc ? 6 : 2]);
+  // a swing seen nearly edge-on shows as a hairpin, the star turning back on itself: the sharpest turn on screen
+  // between neighbouring points of the swing and spiral, where the window shows it, counts against the view
+  let hairpin = 0, prev = null, prevA = null;
+  for (const [x, y, wt] of pts) {
+    const a = view.angles(v3.add(v3.mul(o.e1, x), v3.mul(o.e2, y)));
+    if (wt >= 2 && prevA && a.inWindow) {
+      const d = [a.yaw - prevA.yaw, a.pitch - prevA.pitch];
+      if (prev && Math.hypot(...d) > 0.05) hairpin = Math.max(hairpin, Math.abs(Math.atan2(prev[0] * d[1] - prev[1] * d[0], prev[0] * d[0] + prev[1] * d[1])) / DEG);
+      prev = Math.hypot(...d) > 0.05 ? d : prev;
+    } else if (!a.inWindow) prev = null;
+    prevA = a;
   }
   let nearCam = 1e9;
   for (const [x, y, wt] of pts) {
@@ -301,10 +339,10 @@ function scoreOrbit(o, rp, k, tauP, aMin, view) {
     if (a.inWindow) inside += wt * (0.4 + 0.6 * smoothstep(0, EDGE, a.inset)); else inside += wt * 0.4 * Math.max(0, 1 - a.outBy / 12);
     if (a.inHolo) holo += wt;
   }
-  // a stream seen exactly edge-on is a line, and one passing by the ship fills the window: avoid both
+  // a path seen exactly edge-on is a line, and one passing by the ship fills the window: avoid both
   const toCam = v3.norm(view.cam);
   const edge = Math.abs(v3.dot(o.n, toCam));
-  return inside / total - 0.8 * holo / total - (edge < 0.2 ? 0.3 * (0.2 - edge) / 0.2 : 0)
+  return inside / total - 0.8 * holo / total - (edge < 0.2 ? 0.3 * (0.2 - edge) / 0.2 : 0) - 0.3 * smoothstep(70, 130, hairpin)
     - (nearCam < 32 ? (32 - nearCam) / 32 : 0);
 }
 
@@ -348,8 +386,9 @@ function discInjection(o, rp) {
 }
 
 // 2: the lead-in (LEAD) before the star, so the host's clock means something else; 3: orbits chosen by how the
-// choreography shows (Phase 7), so a seed gives another orbit; 4: the approach APPROACH_EXTRA seconds longer
-export const GENERATOR_VERSION = 4;
+// choreography shows (Phase 7), so a seed gives another orbit; 4: the approach APPROACH_EXTRA seconds longer; 5: one
+// integrated path, caught and spiralling in (tde-spaghetti.js), so every seed's path is new
+export const GENERATOR_VERSION = 5;
 
 /** Seconds added to the star's approach in generator 4 (the user, 14.12.: smaller for longer, the fall speeding up) */
 export const APPROACH_EXTRA = 60;
@@ -395,12 +434,18 @@ export function skyView(toLocal, camLocal, holos = DEFAULT_HOLOS, win = WINDOW) 
   };
 }
 
-/** The host's options (jets mode, encounter kind) as generate()'s options. */
+/** The host's options (a showcase's choices, D89) as generate()'s options. encounter: before Phase 6 (full, partial,
+ * giant), still read so a saved showcase regenerates the same. */
 export function hostOptions(ev) {
   const o = { massMode: 'big', jets: ev.jets || 'auto' };
   if (ev.encounter === 'full') { o.partial = false; o.giant = false; }
   else if (ev.encounter === 'partial') { o.partial = true; o.giant = false; }
   else if (ev.encounter === 'giant') o.giant = true;
+  if (ev.star && STAR_TYPES.some((t) => t.name === ev.star)) o.type = ev.star;
+  if (ev.flare === 'faint') o.partial = true; else if (ev.flare === 'bright') o.partial = false;
+  if (ev.afterglow === 'short' || ev.afterglow === 'long') o.afterglow = ev.afterglow;
+  if (ev.blast === 'normal' || ev.blast === 'big') o.blast = ev.blast;
+  if (['left', 'right', 'above', 'below'].includes(ev.from)) o.from = ev.from;
   return o;
 }
 
@@ -420,8 +465,8 @@ export function afterglowFrom(p) { return p.jet ? p.jet.start + 40 : p.flarePeak
 
 /** One line for the log and the settings window. */
 export function summarize(p) {
-  return `${p.partial ? 'partial' : 'full'} disruption of a ${p.star.m.toFixed(1)} Msun ${p.star.giant ? 'giant' : p.star.type === 'WR' ? 'Wolf-Rayet star' : `${p.star.type} star`} (${Math.round(p.star.T)} K), `
-    + `jets ${p.jet ? p.jet.mode : 'none'}, afterglow ${(p.afterglow / 60).toFixed(1)} min`;
+  return `${p.star.m.toFixed(1)} Msun ${p.star.giant ? 'red giant' : p.star.type === 'WR' ? 'Wolf-Rayet star' : `${p.star.type} star`} (${Math.round(p.star.T)} K), `
+    + `from the ${p.orbit.from === 'above' ? 'top' : p.orbit.from === 'below' ? 'bottom' : p.orbit.from}, ${p.partial ? 'fainter' : 'bright'} flare, jets ${p.jet ? p.jet.mode : 'none'}, afterglow ${(p.afterglow / 60).toFixed(1)} min`;
 }
 
 /**

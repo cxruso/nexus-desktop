@@ -95,9 +95,118 @@ public class SkyEventTests
         Run(e, 300, visible: true);
         Assert.Equal(sc.Id, e.Current!.Id);   // still the showcase
         e.Cancel();
-        var changes = Run(e, 60, visible: true);
+        // not back to back: it waits another 1-5 minutes of visible time (D85)
+        Assert.DoesNotContain(SkyEventChange.Started, Run(e, SkyEventEngine.MinWaitAfterShowcase - 1, visible: true, step: 1));
+        var changes = Run(e, SkyEventEngine.MaxWaitAfterShowcase, visible: true, step: 1);
         Assert.Contains(SkyEventChange.Started, changes);
         Assert.False(e.Current!.Showcase);
+    }
+
+    [Fact]
+    public void Natural_events_off_starts_none_and_lets_a_running_one_finish()
+    {
+        var e = Engine();
+        Run(e, 3 * H, visible: true);
+        double counted = e.State.VisibleSinceLast;
+        e.SetNatural(false);
+        Run(e, 20 * H, visible: true, step: 600);
+        Assert.Null(e.Current);
+        Assert.Equal(counted, e.State.VisibleSinceLast);   // the counter waits
+        e.SetNatural(true);
+        Run(e, e.State.NextGap - counted + 120, visible: true);
+        Assert.NotNull(e.Current);
+        var id = e.Current!.Id;
+        e.ReportInfo(id, 300, 900, null);
+        e.SetNatural(false);   // while one runs: it carries on to its end
+        Run(e, 600, visible: true, step: 1);
+        Assert.Equal(id, e.Current!.Id);
+        Run(e, 400, visible: true, step: 1);
+        Assert.Null(e.Current);
+        Assert.Equal("ended", e.State.History[^1].Ending);
+        Run(e, 20 * H, visible: true, step: 600);
+        Assert.Null(e.Current);
+        // a showcase still runs with natural events off
+        Assert.True(e.StartShowcase(5, new SkyEventOptions(), 1, T0).Showcase);
+    }
+
+    [Fact]
+    public void A_showcase_skips_the_lead_in_only_when_asked()
+    {
+        var e = Engine();
+        Assert.Equal(0, e.StartShowcase(5, new SkyEventOptions(), 1, T0).Tau);
+        e.SetShowcaseSkipsLeadIn(true);
+        Assert.Equal(SkyEventEngine.LeadIn - SkyEventEngine.SkippedLeadIn, e.StartShowcase(6, new SkyEventOptions(), 1, T0).Tau);
+        // natural events always have their lead-in
+        e.Cancel();
+        Run(e, e.State.NextGap + 600, visible: true, step: 600);
+        Assert.False(e.Current!.Showcase);
+        Assert.InRange(e.Current!.Tau, 0, 600);
+    }
+
+    [Fact]
+    public void A_showcase_runs_where_it_animates_a_natural_event_only_where_the_room_animates()
+    {
+        // ambient animation off (or a monitor outside ambientMonitors): not visible, but a showcase is shown (D89)
+        var e = Engine();
+        e.StartShowcase(9, new SkyEventOptions(), 1, T0);
+        for (int i = 0; i < 100; i++) e.Tick(1, visible: false, T0, showcaseVisible: true);
+        Assert.Equal(100, e.Current!.Tau, 6);
+        Assert.Equal(0, e.State.VisibleSinceLast);   // nor does the natural counter count
+        e.Cancel();
+
+        var n = Engine();
+        Run(n, n.State.NextGap + 60, visible: true);
+        var tau = n.Current!.Tau;
+        for (int i = 0; i < 100; i++) n.Tick(1, visible: false, T0, showcaseVisible: true);
+        Assert.Equal(tau, n.Current!.Tau, 6);   // a natural event waits for the animation
+    }
+
+    [Fact]
+    public void A_showcases_choices_are_checked_kept_and_saved_for_a_replay()
+    {
+        Assert.Throws<ArgumentException>(() => Engine().StartShowcase(1, new SkyEventOptions(Star: "X"), 1, T0));
+        Assert.Throws<ArgumentException>(() => Engine().StartShowcase(1, new SkyEventOptions(From: "behind"), 1, T0));
+        var f = Path.Combine(Path.GetTempPath(), $"sky-{Guid.NewGuid():N}.json");
+        try
+        {
+            var e = Engine();
+            var o = new SkyEventOptions(Jets: "facing", Star: "WR", Flare: "faint", Afterglow: "long", Blast: "big", From: "above");
+            e.StartShowcase(7, o, 1, T0);
+            Assert.Equal("jets facing, star WR, faint flare, long afterglow, big blast, from above", o.Describe());
+            e.Cancel();
+            Assert.Equal(o, e.State.History[^1].Options);
+            e.StartShowcase(8, new SkyEventOptions(), 1, T0);
+            e.Cancel();
+            Assert.Null(e.State.History[^1].Options);   // no choices: nothing to keep
+            SkyEventStore.Save(f, e.Snapshot(T0));
+            var again = SkyEventStore.Load(f, 1, T0, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(o, again.History[^2].Options);
+        }
+        finally { File.Delete(f); File.Delete(f + ".tmp"); }
+    }
+
+    [Fact]
+    public void A_file_from_before_phase_6_loads_with_natural_events_on()
+    {
+        var f = Path.Combine(Path.GetTempPath(), $"sky-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(f, "{\"visibleSinceLast\":10,\"nextGap\":40000,\"rng\":1,\"nextId\":3,\"history\":[],\"savedUtc\":\"2026-12-13T12:00:00Z\"}");
+            var s = SkyEventStore.Load(f, 1, T0, out var problem);
+            Assert.Null(problem);
+            Assert.False(s.NaturalOff);
+            Assert.False(s.ShowcaseSkipsLeadIn);
+
+            var e = new SkyEventEngine(s);
+            e.SetNatural(false); e.SetShowcaseSkipsLeadIn(true);
+            SkyEventStore.Save(f, e.Snapshot(T0));
+            var again = SkyEventStore.Load(f, 1, T0, out problem);
+            Assert.Null(problem);
+            Assert.True(again.NaturalOff);
+            Assert.True(again.ShowcaseSkipsLeadIn);
+        }
+        finally { File.Delete(f); File.Delete(f + ".tmp"); }
     }
 
     [Fact]
@@ -200,8 +309,9 @@ public class SkyEventTests
 
             var loaded = SkyEventStore.Load(f, 1, T0, out var problem);
             Assert.Null(problem);
-            Assert.Equal(e.Current, loaded.Current with { Options = loaded.Current!.Options });
-            Assert.Equal("facing", loaded.Current!.Options.Jets);
+            Assert.NotNull(loaded.Current);
+            Assert.Equal(e.Current, loaded.Current with { Options = loaded.Current.Options });
+            Assert.Equal("facing", loaded.Current.Options.Jets);
             Assert.Equal(e.State.NextGap, loaded.NextGap);
             Assert.Equal(e.State.Rng, loaded.Rng);
 

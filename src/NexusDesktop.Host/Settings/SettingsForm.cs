@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Text.Json;
 using NexusDesktop.Core.Config;
 using NexusDesktop.Core.Logging;
+using NexusDesktop.Host.SkyEvents;
 using NexusDesktop.Windows.Launching;
 using Shortcut = NexusDesktop.Core.Config.Shortcut;
 
@@ -11,7 +12,8 @@ namespace NexusDesktop.Host.Settings;
 /// Settings window (Phase 6, D50, D52). Two kinds of entry on the left:
 /// - a screen: its shortcuts, which can be added, removed, renamed, reordered and given an icon; the room lays the
 ///   icons out by itself, in list order;
-/// - the desk keys: a fixed row of keys (left to right) whose action, name and symbol can be changed, or swapped.
+/// - the desk keys: a fixed row of keys (left to right) whose action, name and symbol can be changed, or swapped;
+/// - the sky events (D89, SkyEventsPanel): applied at once, kept apart from room.json.
 /// Save writes room.json (the old file becomes room.json.bak) and reloads the room.
 /// </summary>
 internal sealed class SettingsForm : Form
@@ -28,6 +30,7 @@ internal sealed class SettingsForm : Form
     }
 
     sealed class KeysEntry { public override string ToString() => "Desk keys"; }
+    sealed class SkyEntry { public override string ToString() => "Sky events"; }
 
     /// <summary>One archive drawer's link folder (D53).</summary>
     sealed class DrawerEntry
@@ -47,6 +50,10 @@ internal sealed class SettingsForm : Form
     readonly Dictionary<string, List<Item>> _edits = new();     // by surface; only screens opened in this window
     readonly HashSet<string> _dirty = new();
     readonly KeysEntry _keysEntry = new();
+    readonly SkyEntry _skyEntry = new();
+    readonly SkyEventsPanel _skyPanel;          // null without the sky events (no service)
+    readonly Panel _listBox;
+    readonly FlowLayoutPanel _buttons;
     List<DeskKey> _keys;                                         // loaded when the keys are first shown
     bool _keysDirty;
 
@@ -64,7 +71,7 @@ internal sealed class SettingsForm : Form
     readonly ContextMenuStrip _roomMenu = new();
 
     public SettingsForm(Func<RoomConfig> config, IEnumerable<(string, string, double, double)> modelScreens, ConfigStore store,
-        string iconsDir, string customIconsDir, string assetsDir, Func<RoomConfig, Task> apply)
+        string iconsDir, string customIconsDir, string assetsDir, Func<RoomConfig, Task> apply, SkyEventService sky = null)
     {
         _config = config; _store = store; _iconsDir = iconsDir; _customIconsDir = customIconsDir; _assetsDir = assetsDir; _apply = apply;
         _screens = ScreenShortcuts.Screens(config(), modelScreens);
@@ -105,12 +112,18 @@ internal sealed class SettingsForm : Form
         _screenList.DrawItem += DrawScreen;
         root.Controls.Add(screenBox, 0, 1);
 
-        var listBox = new Panel { Dock = DockStyle.Fill };
+        var listBox = _listBox = new Panel { Dock = DockStyle.Fill };
         listBox.Controls.Add(_list);
         listBox.Controls.Add(_listTitle);
         root.Controls.Add(listBox, 1, 1);
+        if (sky != null)
+        {
+            _skyPanel = new SkyEventsPanel(sky) { Visible = false, Report = t => _status.Text = t };
+            root.Controls.Add(_skyPanel, 1, 1);
+            root.SetColumnSpan(_skyPanel, 2);
+        }
 
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(10, 24, 0, 0) };
+        var buttons = _buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(10, 24, 0, 0) };
         Button B(Action onClick, int gapAfter = 0)
         {
             var b = new Button { Width = 150, Height = 32, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 0, 5 + gapAfter), UseVisualStyleBackColor = false, BackColor = Color.White };
@@ -171,6 +184,7 @@ internal sealed class SettingsForm : Form
         foreach (var d in DrawerFolders.Get(config()))
             _screenList.Items.Add(new DrawerEntry { ObjectId = d.ObjectId, Name = d.Name, Number = ++n, Items = d.Links.Select(l => new Item { S = l }).ToList() });
         if (DeskKeys.Get(config()).Count > 0) _screenList.Items.Add(_keysEntry);
+        if (_skyPanel != null) _screenList.Items.Add(_skyEntry);
         _screenList.SelectedIndexChanged += (_, _) => ShowScreen();
         _list.SelectedIndexChanged += (_, _) => UpdateButtons();
         _list.AfterLabelEdit += Renamed;
@@ -188,6 +202,7 @@ internal sealed class SettingsForm : Form
     }
 
     bool KeysMode => _screenList.SelectedItem is KeysEntry;
+    bool SkyMode => _screenList.SelectedItem is SkyEntry;
     DrawerEntry Drawer => _screenList.SelectedItem as DrawerEntry;
     bool DrawerMode => Drawer != null;
     ShortcutScreen Screen => _screenList.SelectedItem as ShortcutScreen;
@@ -211,6 +226,16 @@ internal sealed class SettingsForm : Form
 
     void ShowScreen()
     {
+        bool sky = SkyMode;
+        _listBox.Visible = _buttons.Visible = !sky;
+        if (_skyPanel != null) _skyPanel.Visible = sky;
+        if (sky)
+        {
+            _intro.Text = "The rare events in the sky outside the window. Changes here apply at once (no Save needed).\nA showcase is one you start yourself; it never changes when the next natural one comes.";
+            _list.Items.Clear();
+            UpdateButtons();
+            return;
+        }
         if (KeysMode)
         {
             _keys ??= DeskKeys.Get(_config());

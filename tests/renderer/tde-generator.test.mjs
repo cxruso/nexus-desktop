@@ -39,6 +39,20 @@ test('showcase options are honoured', () => {
   assert.equal(generate(78, v, hostOptions({ encounter: 'partial' })).partial, true);
   assert.equal(generate(79, v, hostOptions({ encounter: 'full' })).partial, false);
   assert.equal(generate(80, v, hostOptions({ encounter: 'giant' })).star.giant, true);
+  // Phase 6 choices (D91): every star type, the flare, the afterglow's length, the blast, the side
+  for (const star of ['M', 'K', 'G', 'F/A', 'B', 'O', 'WR', 'giant']) assert.equal(generate(81, v, hostOptions({ star })).star.type, star);
+  assert.equal(generate(82, v, hostOptions({ star: 'M', flare: 'bright' })).partial, false);
+  assert.equal(generate(82, v, hostOptions({ star: 'O', flare: 'faint' })).partial, true);
+  assert.ok(generate(83, v, hostOptions({ afterglow: 'short' })).afterglow <= 600);
+  assert.ok(generate(83, v, hostOptions({ afterglow: 'long' })).afterglow >= 1200);
+  assert.equal(generate(84, v, hostOptions({ blast: 'big' })).blastMode, 'big');
+  for (const from of ['left', 'right']) assert.equal(generate(85, v, hostOptions({ from })).orbit.from, from);
+  // changing one choice keeps the rest of the seed's event
+  const a = generate(86, v, hostOptions({})), b = generate(86, v, hostOptions({ from: a.orbit.from === 'left' ? 'right' : 'left' }));
+  assert.notEqual(a.orbit.from, b.orbit.from);
+  assert.equal(a.star.m, b.star.m); assert.equal(a.afterglow, b.afterglow); assert.deepEqual(a.jet?.mode, b.jet?.mode);
+  const c = generate(86, v, hostOptions({ afterglow: 'long' }));
+  assert.equal(c.star.m, a.star.m); assert.deepEqual(c.orbit.n, a.orbit.n);
 });
 
 test('interference: only in the lead-in and stages A-B, short, the same for the same seed', () => {
@@ -57,4 +71,12 @@ test('interference: only in the lead-in and stages A-B, short, the same for the 
       last = g.at + g.dur;
     }
   }
+});
+
+test('the host keeps the same generator version and lead-in (SkyEventEngine.cs)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const cs = readFileSync(new URL('../../src/NexusDesktop.Core/SkyEvents/SkyEventEngine.cs', import.meta.url), 'utf8');
+  const { GENERATOR_VERSION } = await import('../../src/NexusDesktop.Host/renderer/js/scene/sky/events/tde-generator.js');
+  assert.equal(Number(/GeneratorVersion = (\d+);/.exec(cs)[1]), GENERATOR_VERSION);
+  assert.equal(Number(/LeadIn = (\d+);/.exec(cs)[1]), LEAD);
 });

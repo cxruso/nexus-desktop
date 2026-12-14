@@ -215,7 +215,7 @@ function bench(n, moving = false) {
   for (let i = 0; i < n; i++) {
     const t = performance.now() / 1000;
     if (sky) sky.ambient(1 / 30, t);
-    skyEvent.ambient();   // a running sky event's own work (debris map, uniforms)
+    skyEvent.ambient();   // a running sky event's own work (its uniforms, the glitches, the light through the window)
     sceneManager.ambient(1 / 30, t);
     loop.draw();
   }

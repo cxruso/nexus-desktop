@@ -4,9 +4,9 @@
 //   - the strong-field march is the production one (20 Rs, same steps), so with no event object on screen the hole
 //     and disc look the same (207 of 2 million px differed by more than a rounding step in the prototype);
 //   - outside 20 Rs event objects are found along the production's own weak-field ray, in straight pieces;
-//   - the star: an ellipsoid tested on every ray piece; the debris: a map in the star's orbital plane, sampled where a
-//     ray crosses that plane; the disc: flare, heat, turbulence and sheared injection blobs; the jets: Gaussian line
-//     integrals along chords of three march steps, behind a per-ray gate.
+//   - the star: an ellipsoid tested on every ray piece; the disc: flare, heat, turbulence, sheared injection blobs and
+//     the blast's marks; the jets: Gaussian line integrals along chords of three march steps, behind a per-ray gate.
+//   (Phase 7's debris stream, a map in the star's orbital plane, went with the endings that had one: Phase 6, D89.)
 // Event objects live in the hole frame, which turns with the viewer's orbit (the stars carry the orbit).
 import * as THREE from '../../../three.js';
 import { SKY_FRAGMENT_TEMPLATE, finishSkyShader } from '../BlackHoleSky.js';
@@ -16,10 +16,9 @@ const JET_EVERY = 3;   // march steps per jet chord
 const UNIFORMS = /* glsl */`
   // the sky event (tde-shader.js)
   uniform float uEvT;
-  uniform float uStarOn; uniform vec3 uStarPos, uStarAxis; uniform float uStarA, uStarB; uniform vec3 uStarCol; uniform float uStarSeed, uStarPx;
-  uniform vec3 uStarGlowCol; uniform float uStarGlowR, uStarRound; uniform vec3 uBlastCol; uniform float uBlastR;
-  uniform vec3 uStarLit, uImpPos, uImpFlash, uImpRing, uImpHot; uniform float uImpAge;
-  uniform float uDebOn; uniform sampler2D uDebMap; uniform vec3 uOrbN, uOrbE1, uOrbE2; uniform float uMapRmax, uMapS, uMapWarp, uDebGain, uDebFade;
+  uniform float uStarOn; uniform vec3 uStarPos, uStarAxis; uniform float uStarA, uStarB; uniform vec3 uStarCol; uniform float uStarSeed, uStarPx, uStarWind, uCoronaFar;
+  uniform vec3 uStarGlowCol; uniform float uStarGlowR, uStarRound; uniform vec3 uBlastCol, uLeftCol; uniform float uBlastR;
+  uniform vec3 uStarLit, uImpPos, uImpFlash, uImpRing, uImpHot; uniform float uImpAge, uImpRingK;
   uniform float uFlare, uHeat, uTurb, uSpinW, uCapK, uFlareRoom, uFlareRoomK; uniform vec3 uFlareHalo; uniform vec3 uHotCol; uniform vec4 uBlobA[8]; uniform vec4 uBlobB[8];
   uniform float uJetOn; uniform vec3 uJetAxis; uniform float uJetLenP, uJetLenN, uJetW, uJetOpen, uJetPow, uJetGamma, uJetKnot, uJetBoostP, uJetBoostN;
 `;
@@ -32,6 +31,7 @@ const FUNCTIONS = /* glsl */`
   }
 
   float gStarImp, gStarNear, gStarCov;   // per ray, for the star's glow (starGlow)
+  vec3 gStarDir, gStarRay;                         // and where round the star the ray passes closest (its own frame), for its rim
 
   // the star's surface (Phase 7): a cellular pattern for granulation (F2 - F1 of a 3D Worley noise: ~0.5 in a cell's
   // middle, 0 on the dark lanes between cells)
@@ -50,6 +50,20 @@ const FUNCTIONS = /* glsl */`
     }
     return sqrt(f2) - sqrt(f1);
   }
+  // the star's plasma (section 4): ridged noise (1 - |2n - 1|, squared: thin bright creases) over four octaves, its
+  // coordinates bent by a slow noise field that itself drifts, so the creases stretch, curl and change, not just turn;
+  // 0 .. ~0.9
+  float sPlasma(vec3 p, float t) {
+    vec3 q = p + 0.9 * (vec3(vnoise(p * 0.9 + vec3(t, 0.0, 0.0)), vnoise(p * 0.9 + vec3(3.1, -t, 1.7)), vnoise(p * 0.9 + vec3(-2.3, 5.1, t))) - 0.5);
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      float n = 1.0 - abs(2.0 * vnoise(q) - 1.0);
+      s += a * pow(n, 1.6 + 0.4 * float(i));   // the finer octaves thinner
+      q = q * 2.07 + vec3(0.0, t * 0.7, -t * 0.4);
+      a *= 0.5;
+    }
+    return s;
+  }
   // turns v about the unit axis k by a (Rodrigues)
   vec3 sTurn(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
 
@@ -62,7 +76,8 @@ const FUNCTIONS = /* glsl */`
     vec3 ds = (d - da * uStarAxis) / uStarB + uStarAxis * (da / uStarA);
     float A = dot(ds, ds), B = dot(qs, ds), C = dot(qs, qs) - 1.0;
     // for the glow: how close this piece of the ray passes the star, in the star's own radii
-    gStarImp = min(gStarImp, length(qs + clamp(-B / A, 0.0, sMax) * ds));
+    vec3 qn = qs + clamp(-B / A, 0.0, sMax) * ds;
+    if (length(qn) < gStarImp) { gStarImp = length(qn); gStarDir = qn; gStarRay = normalize(ds); }
     gStarNear = min(gStarNear, length(q + clamp(-dot(q, d) / dot(d, d), 0.0, sMax) * d));   // and in Rs
     float D = B * B - A * C;
     if (D < 0.0) return false;
@@ -79,17 +94,33 @@ const FUNCTIONS = /* glsl */`
     // how many pixels across a granule is (uStarPx: a pixel in star radii): finer detail fades out before it would shimmer
     float gScale = 13.0, cellPx = 1.0 / (gScale * max(uStarPx, 1e-4));
     // granulation: bright cells with dark lanes, slowly changing; strong on cool stars, faint on hot ones
-    float tt = uEvT * 0.05;
+    float tt = uEvT * 0.15;   // boiling (0.05 until section 4: too slow to see)
     float gran = smoothstep(0.0, 0.55, sCells(sp * gScale + vec3(uStarSeed, 0.0, tt)));
     float fine = vnoise(sp * 23.0 + uStarSeed - tt * 2.0);
     float big = vnoise(sp * 2.6 + uStarSeed * 0.5 + tt * 0.3);   // large-scale mottling, every star
-    float gk = mix(0.2, 0.08, hot) * smoothstep(1.5, 4.0, cellPx);
+    // (section 4: up close its cells drew a honeycomb that read as rock or shell: fainter, the plasma below leads)
+    float gk = mix(0.2, 0.08, hot) * smoothstep(1.5, 4.0, cellPx) * mix(1.0, 0.35, smoothstep(6.0, 14.0, cellPx));
     float tex = (1.0 + gk * (gran - 0.55) * 2.0) * (1.0 + 0.1 * (fine - 0.5) * smoothstep(0.8, 3.0, cellPx / 3.3))
               * (1.0 + mix(0.22, 0.14, hot) * (big - 0.5));
     // starspots on the cool stars: dark umbrae in lighter penumbrae, turning with the surface
+    float actA = 0.0, actK = 0.0;   // the activity below, applied after the colour steps
     float sn = vnoise(sp * 3.4 + uStarSeed * 1.3 + 11.0) * vnoise(sp * 1.3 - uStarSeed + 4.0) * 1.6;
     float spots = smoothstep(0.7, 0.76, sn) * 0.3 + smoothstep(0.77, 0.83, sn) * 0.4;
     tex *= 1.0 - spots * smoothstep(0.55, 0.05, hot) * smoothstep(1.0, 3.0, cellPx * gScale / 5.0);
+    // activity (section 4, the user 14.12.: an active star, not a rock): the surface mostly bright, crossed by thin
+    // brighter creases of plasma that drift and change (sPlasma), brighter still in a few active regions, where knots
+    // flare up and fade each on a clock of its own; the gaps between creases only a little darker (large dark patches
+    // read as continents: the first try looked like a moon). Fades out where it would be finer than about a pixel.
+    {
+      float at = uEvT * 0.06;
+      float pl = sPlasma(sp * 4.0 + uStarSeed * 0.37, at);
+      float act = smoothstep(0.5, 0.8, vnoise(sp * 1.7 + uStarSeed * 0.71 + vec3(0.0, at * 0.3, 0.0)));
+      float kn = vnoise(sp * 11.0 + uStarSeed * 1.9);
+      float knots = smoothstep(0.55, 0.85, kn) * pow(0.5 + 0.5 * sin(uEvT * 0.9 + kn * 47.0), 6.0) * (0.15 + act);
+      float seen = smoothstep(1.2, 3.5, cellPx * gScale / 5.0);
+      actK = mix(1.0, 0.8, hot) * seen;
+      actA = 2.0 * (pl - 0.3) * (0.7 + 0.6 * act) + 0.12 * act + 0.9 * knots;
+    }
     // limb darkening as a power of mu (stronger than the Sun's quadratic law, so it reads as a ball in a few dozen
     // pixels; cool stars stronger), and the limb cooler: redder towards the edge, whiter in the middle
     float lm = 1.0 - mu;
@@ -101,17 +132,19 @@ const FUNCTIONS = /* glsl */`
     col = mix(col, vec3(max(lumC * 1.4, max(col.r, max(col.g, col.b)) * 0.9)), mix(0.2, 0.4, hot * hot) * mu * mu * mu * hot);
     // the cooler ones more saturated (tone mapping washes an orange body out to beige)
     col = max(vec3(0.0), mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.0 + 0.45 * smoothstep(0.75, 0.15, hot)));
+    // the activity (above): brighter plasma whiter, darker plasma deeper in colour and dimmer, so it shows on a body
+    // already near white in its middle
+    {
+      float a = actK * actA, l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 deep = col * col / max(l, 1e-4);   // the same hue, more saturated
+      col = a > 0.0 ? mix(col, vec3(l) * 1.2 + col * 0.25, min(0.3, 0.15 * a * a)) * (1.0 + 0.7 * a)
+                    : mix(col, deep, min(1.0, -0.6 * a)) * (1.0 + 0.6 * a);
+      col = max(col, vec3(0.0));
+    }
     // the disc's light on it: the inner disc's warm glow from the hole's side, falling off with distance, more as it flares
     vec3 toHole = -normalize(uStarPos);
     float lit = max(0.0, dot(nrm, toHole)), r2 = dot(uStarPos, uStarPos);
     col += vec3(1.0, 0.52, 0.2) * lit * lit * 0.5 * (1.0 + 0.6 * uFlare) / (1.0 + r2 / 30.0) * length(uStarCol);
-    // a stretched star: the trailing end is gas being pulled off into the stream (cooler, orange, fainter), the
-    // leading end a little fainter too (thinner gas)
-    float stretch = clamp((uStarA / uStarB - 1.3) / 3.0, 0.0, 1.0);
-    float x = dot(hs, uStarAxis);
-    float tail = smoothstep(0.05, 1.0, -x) * stretch, head = smoothstep(0.4, 1.0, x) * stretch;
-    col *= mix(vec3(1.0), vec3(1.0, 0.6, 0.3) * 0.55, tail);
-    col *= 1.0 - 0.3 * head;
     // the outline over about a pixel: how close the ray passes to the centre, in the star's own radii
     float imp = sqrt(max(0.0, C + 1.0 - B * B / A));
     cov = 1.0 - smoothstep(1.0 - min(0.5, 1.5 * uStarPx), 1.0, imp);
@@ -135,19 +168,20 @@ const FUNCTIONS = /* glsl */`
       dc.rgb += add;
       dc.a = max(dc.a, clamp(dot(add, vec3(0.2126, 0.7152, 0.0722)), 0.0, 0.6));
     }
-    if (uImpAge > 0.0 && uImpAge < 14.0) {
+    if (uImpAge > 0.0) {
       float t = uImpAge, D = length(hit.xz - uImpPos.xz);
       // the flash on the disc round the impact; a shock ring running out across it
       vec3 add = uImpFlash * exp(-D * D / 6.0);
       float rr = 10.0 * t, wr = 0.35 + 0.5 * t;
       add += uImpRing * exp(-pow((D - rr) / wr, 2.0)) / (1.0 + 0.15 * D) * (1.0 - smoothstep(R_OUT * 0.8, R_OUT * 1.15, length(hit.xz)));   // it runs out with the gas
-      // the hot patch it leaves, carried round and sheared by the disc's rotation, cooling
+      // the hot patch it leaves, carried round and sheared by the disc's rotation, cooling; it lasts as long as the
+      // flare (LEFTOVER), so it spreads to a few Rs wide and, once the shear has wound it up, evens out into a ring
       float r = length(hit.xz), ri = length(uImpPos.xz);
       float om = uSpinW * pow(R_IN / r, uShear);
       float ph = atan(hit.z, hit.x) - atan(uImpPos.z, uImpPos.x) - uSpinSign * om * t;
       ph = mod(ph + PI, 2.0 * PI) - PI;
-      float dr = (r - ri) / (0.7 + 0.4 * t), wp = 0.45 + 0.12 * t;
-      float hot = exp(-dr * dr) * exp(-ph * ph / (wp * wp));
+      float dr = (r - ri) / (0.7 + 3.0 * (1.0 - exp(-t / 8.0))), wp = min(0.45 + 0.12 * t, 2.5);
+      float hot = exp(-dr * dr) * mix(exp(-ph * ph / (wp * wp)), 0.3, uImpRingK);   // 0.3: the wound ring's level
       add += uImpHot * mix(vec3(1.0, 0.92, 0.75), vec3(1.0, 0.45, 0.15), smoothstep(0.0, 6.0, t)) * hot;
       // only where the disc has gas: inside its inner edge rays fall into the hole, and light added there was lensed
       // round the shadow, filling it with a brown glow (the user saw it, 14.12.)
@@ -167,21 +201,58 @@ const FUNCTIONS = /* glsl */`
     float e = mix(max(0.0, gStarImp - 1.0), max(0.0, gStarNear / uStarGlowR - 1.0), uStarRound);
     // the detonation (plunge): over everything, the hole included; from where it went in (gStarNear, lensed with it)
     float b = gStarNear / uBlastR;
-    return uStarGlowCol * (1.0 - gStarCov) * (exp(-3.0 * e) * 0.5 + exp(-0.4 * e) * 0.07) + uBlastCol / pow(1.0 + b * b, 1.4);
+    // a ragged, flickering rim just off the limb (section 4: the hard edge read as solid): flames of the star's light,
+    // from noise round it that moves, only where they can be seen (a few pixels across: uStarPx)
+    // gStarDir: where the ray passes closest, in star radii from its centre, so the noise changes outwards too (curls)
+    // (only near the limb, where it is more than 1 % of its peak: the noise is not paid for over the whole sky)
+    float rim = exp(-e / 0.05) * smoothstep(0.1, 0.03, uStarPx) * (1.0 - uStarRound);
+    if (rim > 0.01) {
+      vec3 rp = sTurn(gStarDir, vec3(0.0, 1.0, 0.0), uEvT * 0.03 + uStarSeed) * 5.0;
+      float fl = sPlasma(rp - normalize(gStarDir + vec3(1e-6)) * uEvT * 0.25, uEvT * 0.08);
+      rim *= smoothstep(0.3, 0.75, fl) * smoothstep(0.45, 0.75, vnoise(normalize(gStarDir + vec3(1e-6)) * 2.2 + vec3(uStarSeed, uEvT * 0.02, 0.0)));
+    } else rim = 0.0;
+    // the corona's light (section 6, the user 14.12.: round, evenly bright and coloured, it read as a fake sphere): one
+    // smooth falloff (power laws: no visible edge where a narrow and a wide part meet), reaching further in some
+    // directions than others (broad lobes that slowly change), with clumps and soft streamers that drift outwards (a
+    // wind: uStarWind, strongest for Wolf-Rayet stars), and deeper in colour further out
+    // (the user, 14.12.: smaller, and swirling)
+    // close to the hole (uCoronaFar, the user 14.12.: it looked out of place there) only the glow tight round the star
+    // stays: the wide haze, the lobes, the swirl and the wind fade out
+    float far = uCoronaFar;
+    float g0 = 0.5 * pow(1.0 + e / 0.16, -2.2) + 0.06 * far * pow(1.0 + e / 0.6, -1.8);   // its most, for the reach below
+    vec3 c = uStarGlowCol;
+    float g = g0;
+    // the noise only where the corona can be seen, faded in there (a hard switch drew an edge across the sky)
+    float on = smoothstep(0.0008, 0.003, g0 * max(c.r, max(c.g, c.b)));
+    if (on > 0.0) {
+      vec3 dn = normalize(gStarDir + vec3(1e-6));
+      // the swirl: the pattern turns round the line of sight (gStarRay), twisted into a spiral (the inner part ahead),
+      // as a whole, so it never winds itself up however long the star is seen; which way, by the seed
+      float sw = sign(sin(uStarSeed * 3.1 + 0.5)), tw = log(1.0 + e / 0.25);
+      vec3 dl = sTurn(dn, gStarRay, sw * (uEvT * 0.3 - 0.5 * tw) + uStarSeed);   // the lobes: a gentler twist
+      float reach = 1.0 + far * (-0.4 + 0.8 * vnoise(dl * 1.6 + vec3(uStarSeed, uEvT * 0.03, 0.0)));
+      float es = e / reach;
+      vec3 dr = sTurn(dn, gStarRay, sw * (uEvT * 0.3 - 1.1 * log(1.0 + es / 0.25)) + uStarSeed);
+      g = 0.5 * pow(1.0 + es / 0.16, -2.2) + 0.06 * far * pow(1.0 + es / 0.6, -1.8);
+      float cl = vnoise(dr * 3.5 + (es - uEvT * 0.2) * vec3(0.45, 0.65, 0.3));
+      float st = vnoise(dr * 5.5 + vec3(uStarSeed * 0.7, 0.0, uEvT * 0.01));
+      g *= mix(1.0, (0.5 + 1.0 * cl) * (0.8 + 0.4 * st), uStarWind * far * smoothstep(0.08, 0.6, es));
+      g = mix(g0, g, on);
+      // whiter at the limb, deeper in colour outwards, at the same luminance
+      vec3 W = vec3(0.2126, 0.7152, 0.0722);
+      float l = dot(c, W);
+      vec3 deep = c * c / max(l, 1e-6);
+      deep *= l / max(dot(deep, W), 1e-6);
+      c = mix(c, mix(mix(c, vec3(l), 0.3 * exp(-es / 0.08)), deep, 0.55 * smoothstep(0.1, 1.5, es)), on);
+    }
+    return c * (1.0 - gStarCov) * (g + 1.0 * rim) + uBlastCol / pow(1.0 + b * b, 1.4);
   }
-
-  // the debris map, where a ray crosses the orbital plane
-  vec4 debris(vec3 hit, vec3 v) {
-    float a = dot(hit, uOrbE1), b = dot(hit, uOrbE2);
-    float rr = max(length(vec2(a, b)), 1e-3);
-    float k = uMapRmax * log(1.0 + rr / uMapS) / uMapWarp / rr;
-    vec2 uv = 0.5 + 0.5 * vec2(a, b) * k / uMapRmax;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || rr < 1.2) return vec4(0.0);
-    vec4 m = texture2D(uDebMap, uv);
-    float slant = clamp(1.0 / max(abs(dot(normalize(v), uOrbN)), 0.05), 1.0, 3.0);   // a thin sheet seen at a slant
-    vec3 e = m.rgb * uDebGain * slant;
-    e /= 1.0 + 0.3 * dot(e, vec3(0.2126, 0.7152, 0.0722));   // dense knots saturate instead of burning out
-    return vec4(e, min(0.35, 1.0 - exp(-m.a * slant))) * uDebFade;   // the sheet fades out entirely at the end
+  // what the blast leaves (LEFTOVER): the same light, lasting, but never over the hole's shadow (a lasting glow there
+  // greys it out); added only where the ray escaped
+  vec3 leftGlow() {
+    if (uStarOn < 0.5) return vec3(0.0);
+    float b = gStarNear / uBlastR;
+    return uLeftCol / pow(1.0 + b * b, 1.4);
   }
 
   // the jets along a ray segment p -> p + d: a Gaussian across the jet, integrated exactly along the segment
@@ -213,15 +284,12 @@ const FUNCTIONS = /* glsl */`
     return tint * dens * L * knots * boost * uJetPow;
   }
 
-  // the event objects along a straight piece of a ray: from p along unit d for length L, in order (jets, sheet, star)
+  // the event objects along a straight piece of a ray: from p along unit d for length L, in order (jets, star)
   void straightPart(vec3 p, vec3 d, float L, bool jets, inout vec3 acc, inout float trans, inout bool hidden) {
     if (trans <= 0.0 || L <= 0.0) return;
-    float sS = 1e9, sB = 1e9, sh, cov = 0.0; vec3 starCol = vec3(0.0);
+    float sS = 1e9, sh, cov = 0.0; vec3 starCol = vec3(0.0);
     if (uStarOn > 0.5 && starHit(p, d, L, sh, starCol, cov)) sS = sh;
-    float h0 = dot(p, uOrbN), hv = dot(d, uOrbN);
-    if (uDebOn > 0.5 && abs(hv) > 1e-5) { float t = -h0 / hv; if (t > 0.0 && t < L) sB = t; }
     if (jets) acc += trans * jetSeg(p, d * min(min(L, sS), 900.0));
-    if (sB < sS) { vec4 db = debris(p + d * sB, d); acc += trans * db.rgb; trans *= 1.0 - db.a; }
     if (sS < 1e8) { acc += trans * starCol * cov; trans *= 1.0 - cov; hidden = trans <= 0.001; }
   }
 
@@ -276,8 +344,8 @@ const PATCHES = [
     }`,
   `    float b = uDist * sinT;
     vec3 acc = vec3(0.0); float trans = 1.0; bool hid = false;
-    gStarImp = 1e9; gStarNear = 1e9; gStarCov = 0.0;
-    bool anyEv = uStarOn + uDebOn + uJetOn > 0.5 || (uImpAge > 0.0 && uImpAge < 14.0);   // the blast's marks on the disc outlast the star
+    gStarImp = 1e9; gStarNear = 1e9; gStarCov = 0.0; gStarDir = vec3(1.0, 0.0, 0.0); gStarRay = vec3(0.0, 0.0, 1.0);
+    bool anyEv = uStarOn + uJetOn > 0.5 || uImpAge > 0.0;   // the blast's marks on the disc outlast the star
     bool jetsHere = uJetOn > 0.5;
     if (jetsHere) {
       // per-ray gate: the straight ray from the ship against the jet axis; bending is allowed for by a margin
@@ -317,7 +385,7 @@ const PATCHES = [
     '    float minR = 1e9;\n    vec3 jp = p; float jt = trans;   // the jets are integrated along chords of a few steps'],
   ['      if (r < 1.0) { captured = true; return acc; }',
     '      if (r < 1.0) { if (jetsHere) acc += 0.5 * (jt + trans) * jetSeg(jp, p - jp); captured = true; return acc; }'],
-  // the three surfaces a march segment may cross, in order along it: disc, debris sheet, star
+  // the two surfaces a march segment may cross, in order along it: disc, star
   [`      if (sign(pn.y) != sign(p.y) && trans > 0.02) {
         vec3 hit = mix(p, pn, p.y / (p.y - pn.y));
         vec4 dc = disc(hit, normalize(v));
@@ -325,38 +393,32 @@ const PATCHES = [
         trans *= 1.0 - dc.a;
       }`,
   `      vec3 dseg = pn - p;
-      float sD = 2.0, sB = 2.0, sS = 2.0; vec3 starCol = vec3(0.0);
+      float sD = 2.0, sS = 2.0; vec3 starCol = vec3(0.0);
       if (sign(pn.y) != sign(p.y)) sD = p.y / (p.y - pn.y);
-      float h0 = dot(p, uOrbN), h1 = dot(pn, uOrbN);
-      if (uDebOn > 0.5 && sign(h0) != sign(h1)) sB = h0 / (h0 - h1);
       float sh, cov = 0.0;
       if (uStarOn > 0.5 && starHit(p, dseg, 1.0, sh, starCol, cov)) sS = sh;
-      for (int k = 0; k < 3; k++) {
-        float sm = min(sD, min(sB, sS));
+      for (int k = 0; k < 2; k++) {
+        float sm = min(sD, sS);
         if (sm > 1.0 || trans <= 0.02) break;
         if (sm == sS) { acc += trans * starCol * cov; trans *= 1.0 - cov; sS = 2.0; if (trans <= 0.001) { trans = 0.0; break; } continue; }
-        if (sm == sD) { vec4 dc = disc(mix(p, pn, sD), normalize(v)); if (anyEv) dc = eventOnDisc(mix(p, pn, sD), dc); acc += trans * dc.rgb; trans *= 1.0 - dc.a; sD = 2.0; }
-        else { vec4 db = debris(mix(p, pn, sB), v); acc += trans * db.rgb; trans *= 1.0 - db.a; sB = 2.0; }
+        vec4 dc = disc(mix(p, pn, sD), normalize(v)); if (anyEv) dc = eventOnDisc(mix(p, pn, sD), dc); acc += trans * dc.rgb; trans *= 1.0 - dc.a; sD = 2.0;
       }
       if (jetsHere && (i % ${JET_EVERY} == ${JET_EVERY - 1} || trans <= 0.0)) { acc += 0.5 * (jt + trans) * jetSeg(jp, pn - jp); jp = pn; jt = trans; }
       if (trans <= 0.0) return acc;`],
-  // beyond the marched region the ray is a straight line: the far star, the debris sheet's outer part, the jets. Along
+  // beyond the marched region the ray is a straight line: the far star, the jets. Along
   // the ray as it leaves, bent by the remaining weak-field deflection (Phase 7: they were drawn along the unbent ray,
   // so they jumped by up to ~3 degrees where rays switch to the weak-field branch, at an impact parameter of R_MARCH)
   ['    vl = rotateToward(vl, toHole, (1.0 + dot(vl, toHole)) / max(bOut, 1e-3));\n', `    vl = rotateToward(vl, toHole, (1.0 + dot(vl, toHole)) / max(bOut, 1e-3));
     {
       if (jetsHere) acc += trans * (jetSeg(jp, p - jp) + jetSeg(p, vl * 900.0));
-      float sS = 1e9, sB = 1e9; vec3 starCol;
+      float sS = 1e9; vec3 starCol;
       float sh, cov = 0.0;
       if (uStarOn > 0.5 && starHit(p, vl, 1e6, sh, starCol, cov)) sS = sh;
-      float h0 = dot(p, uOrbN), hv = dot(vl, uOrbN);
-      if (uDebOn > 0.5 && abs(hv) > 1e-5 && -h0 / hv > 0.0) sB = -h0 / hv;
-      if (sB < sS) { vec4 db = debris(p + vl * sB, vl); acc += trans * db.rgb; trans *= 1.0 - db.a; }
       if (sS < 1e8) { acc += trans * starCol * cov; trans *= 1.0 - cov; if (trans <= 0.001) return acc; }
     }
 `],
   ['      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale);',
-    '      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale) + uFlareHalo * exp(-ang / (uHaloScale * 0.5));\n      col += starGlow();'],   // uFlareHalo: the flare's glow round the hole, never over its shadow (FLARE_LOOK)
+    '      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale) + uFlareHalo * exp(-ang / (uHaloScale * 0.5)) + leftGlow();\n      col += starGlow();'],   // uFlareHalo: the flare's glow round the hole, never over its shadow (FLARE_LOOK)
   // the soft cap eases while the flare runs, so the flare is brighter, not just flatter
   // the star's body mostly escapes the cap (Phase 7, the look): capped, a bright star came out grey
   ['    col /= 1.0 + 0.4 * lum;', '    col /= 1.0 + uCapK * (1.0 - 0.85 * gStarCov) * lum;'],
@@ -379,13 +441,10 @@ export function eventUniforms() {
     uEvT: { value: 0 },
     uStarOn: { value: 0 }, uStarPos: { value: new THREE.Vector3() }, uStarAxis: { value: new THREE.Vector3(1, 0, 0) },
     uStarA: { value: 1 }, uStarB: { value: 1 }, uStarCol: { value: new THREE.Vector3(1, 1, 1) }, uStarSeed: { value: 0 }, uStarPx: { value: 0.1 },
-    uStarGlowCol: { value: new THREE.Vector3() }, uStarGlowR: { value: 1 }, uStarRound: { value: 0 },
-    uBlastCol: { value: new THREE.Vector3() }, uBlastR: { value: 1 },
+    uStarGlowCol: { value: new THREE.Vector3() }, uStarWind: { value: 0.3 }, uCoronaFar: { value: 1 }, uStarGlowR: { value: 1 }, uStarRound: { value: 0 },
+    uBlastCol: { value: new THREE.Vector3() }, uLeftCol: { value: new THREE.Vector3() }, uBlastR: { value: 1 },
     uStarLit: { value: new THREE.Vector3() }, uImpPos: { value: new THREE.Vector3() }, uImpAge: { value: -1 },
-    uImpFlash: { value: new THREE.Vector3() }, uImpRing: { value: new THREE.Vector3() }, uImpHot: { value: new THREE.Vector3() },
-    uDebOn: { value: 0 }, uDebMap: { value: null }, uOrbN: { value: new THREE.Vector3(0, 1, 0) },
-    uOrbE1: { value: new THREE.Vector3(1, 0, 0) }, uOrbE2: { value: new THREE.Vector3(0, 0, 1) },
-    uMapRmax: { value: 160 }, uMapS: { value: 12 }, uMapWarp: { value: 1 }, uDebGain: { value: 1 }, uDebFade: { value: 1 },
+    uImpFlash: { value: new THREE.Vector3() }, uImpRing: { value: new THREE.Vector3() }, uImpHot: { value: new THREE.Vector3() }, uImpRingK: { value: 0 },
     uFlare: { value: 0 }, uHeat: { value: 0 }, uTurb: { value: 0 }, uSpinW: { value: 0 }, uCapK: { value: 0.4 }, uFlareRoom: { value: 1e4 }, uFlareRoomK: { value: 0 }, uFlareHalo: { value: new THREE.Vector3() },
     uHotCol: { value: new THREE.Vector3(1, 1, 1) },
     uBlobA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
