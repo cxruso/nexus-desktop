@@ -80,8 +80,8 @@ internal sealed class SettingsForm : Form
         Font = new Font("Segoe UI", 10f);
         BackColor = Color.White;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(900, 640);
-        MinimumSize = new Size(760, 640);
+        ClientSize = new Size(900, 680);
+        MinimumSize = new Size(760, 680);
         KeyPreview = true;
         ShowInTaskbar = true;
 

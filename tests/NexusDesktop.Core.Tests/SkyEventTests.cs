@@ -340,4 +340,84 @@ public class SkyEventTests
         Assert.True(BridgeProtocol.TryParse("{\"type\":\"skyEventInfo\",\"id\":3,\"afterglowFrom\":2,\"end\":3,\"summary\":\"" + new string('a', 900) + "\"}", out m, out _));
         Assert.Equal(300, ((SkyEventInfoMessage)m!).Summary!.Length);
     }
+
+    [Fact]
+    public void The_user_can_set_the_gap_and_the_same_number_twice_makes_it_fixed()
+    {
+        var e = Engine();
+        Assert.Equal(8, e.GapMinHours); Assert.Equal(16, e.GapMaxHours);
+        Assert.True(e.SetGap(2, 3));
+        Assert.InRange(e.State.NextGap, 2 * H, 3 * H);
+        Assert.False(e.SetGap(2, 3));   // unchanged: nothing redrawn
+        Assert.True(e.SetGap(4, 4));
+        Assert.Equal(4 * H, e.State.NextGap);
+        // every following gap is exactly 4 h too
+        for (int i = 0; i < 3; i++)
+        {
+            var changes = Run(e, 4 * H + 60, visible: true);
+            Assert.Equal(1, changes.Count(c => c == SkyEventChange.Started));
+            Assert.Equal(4 * H, e.State.NextGap);
+            Assert.True(e.Cancel());
+        }
+    }
+
+    [Fact]
+    public void Changing_the_gap_keeps_the_time_already_counted()
+    {
+        var e = Engine();
+        Run(e, 6 * H, visible: true);
+        Assert.Null(e.Current);
+        Assert.Equal(6 * H, e.State.VisibleSinceLast, 3);
+        e.SetGap(4, 4);   // 6 h counted against a 4 h wait: due now
+        Assert.Equal(6 * H, e.State.VisibleSinceLast, 3);
+        Assert.Equal(SkyEventChange.Started, e.Tick(1, true, T0));
+        Assert.Equal(0, e.State.VisibleSinceLast);
+    }
+
+    [Fact]
+    public void Only_ranges_of_half_hours_from_half_an_hour_to_three_days_are_accepted()
+    {
+        var e = Engine();
+        Assert.Throws<ArgumentOutOfRangeException>(() => e.SetGap(0, 4));
+        Assert.Throws<ArgumentOutOfRangeException>(() => e.SetGap(5, 4));
+        Assert.Throws<ArgumentOutOfRangeException>(() => e.SetGap(2, 73));
+        Assert.Throws<ArgumentOutOfRangeException>(() => e.SetGap(double.NaN, 4));
+        Assert.Equal(8, e.GapMinHours);   // nothing changed
+        e.SetGap(2.3, 2.8);               // rounded to half hours
+        Assert.Equal(2.5, e.GapMinHours); Assert.Equal(3, e.GapMaxHours);
+        Assert.True(e.SetGap(0.5, 72));
+        Assert.True(SkyEventEngine.ValidGap(0.5, 0.5));
+        Assert.False(SkyEventEngine.ValidGap(1.25, 2));
+    }
+
+    [Fact]
+    public void The_gap_is_kept_in_the_file_and_an_old_file_has_the_default()
+    {
+        var f = Path.Combine(Path.GetTempPath(), $"sky-{Guid.NewGuid():N}.json");
+        try
+        {
+            var e = Engine();
+            SkyEventStore.Save(f, e.Snapshot(T0));
+            Assert.DoesNotContain("gapMin", File.ReadAllText(f));   // the default is not written: an old file reads the same
+            var old = SkyEventStore.Load(f, 1, T0, out var problem);
+            Assert.Null(problem);
+            Assert.Equal(8, new SkyEventEngine(old).GapMinHours);
+
+            e.SetGap(1, 2);
+            SkyEventStore.Save(f, e.Snapshot(T0));
+            var again = new SkyEventEngine(SkyEventStore.Load(f, 1, T0, out problem));
+            Assert.Null(problem);
+            Assert.Equal(1, again.GapMinHours); Assert.Equal(2, again.GapMaxHours);
+            Assert.Equal(e.State.NextGap, again.State.NextGap);
+
+            // a wait outside the file's own range, or a damaged range, starts fresh
+            SkyEventStore.Save(f, e.Snapshot(T0) with { NextGap = 5 * H });
+            SkyEventStore.Load(f, 1, T0, out problem);
+            Assert.NotNull(problem);
+            SkyEventStore.Save(f, e.Snapshot(T0) with { GapMinHours = 3, GapMaxHours = 2 });
+            SkyEventStore.Load(f, 1, T0, out problem);
+            Assert.NotNull(problem);
+        }
+        finally { File.Delete(f); File.Delete(f + ".tmp"); }
+    }
 }

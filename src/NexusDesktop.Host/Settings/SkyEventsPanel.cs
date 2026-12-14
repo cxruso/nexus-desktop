@@ -6,7 +6,8 @@ using NexusDesktop.Host.SkyEvents;
 namespace NexusDesktop.Host.Settings;
 
 /// <summary>
-/// The settings window's "Sky events" page (Phase 6, D84/D89): what runs, natural events on or off, whether a showcase
+/// The settings window's "Sky events" page (Phase 6, D84/D89): what runs, natural events on or off and how far apart
+/// (D96), whether a showcase
 /// skips the lead-in, a showcase from a seed with any of the choices a random event makes (star, path, jets, flare,
 /// afterglow, blast), and the recent events with their seeds and choices so a good one can be replayed (double-click: into the
 /// boxes, to change one). Kept in sky-events.json, not room.json: every change applies at once, without the Save
@@ -27,9 +28,12 @@ internal sealed class SkyEventsPanel : UserControl
         [("The seed decides", null), ("From the left", "left"), ("From the right", "right"), ("From the top", "above"), ("From the bottom", "below")];
 
     readonly SkyEventService _sky;
-    readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 46, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+    readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 34, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
     readonly CheckBox _natural = new() { AutoSize = true, Text = "Natural events" };
     readonly CheckBox _skip = new() { AutoSize = true, Text = "A showcase skips the lead-in" };
+    readonly NumericUpDown _gapMin = GapBox(), _gapMax = GapBox();
+    // applied a moment after the last change, so clicking an arrow through several values draws the wait once
+    readonly System.Windows.Forms.Timer _gapApply = new() { Interval = 800 };
     readonly TextBox _seed = new() { Width = 130, PlaceholderText = "new seed" };
     readonly ComboBox _jets = new() { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox _kind = new() { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -68,7 +72,7 @@ internal sealed class SkyEventsPanel : UserControl
         _cancel = B("Cancel the event");
         _replay = B("Replay the selected");
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Padding = new Padding(0, 0, 0, 0) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Padding = new Padding(0, 0, 0, 0) };
         // a switch with a grey line under it saying what it does
         Control Switch(CheckBox box, string hint)
         {
@@ -80,6 +84,7 @@ internal sealed class SkyEventsPanel : UserControl
         }
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));            // status
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));            // natural
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));            // the gap between natural events
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));            // skip
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));        // showcase title
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));       // showcase choices (two columns, four rows of 32)
@@ -91,9 +96,17 @@ internal sealed class SkyEventsPanel : UserControl
         Label Small(string t) => new() { Text = t, AutoSize = true, Margin = new Padding(0, 8, 6, 0) };
 
         layout.Controls.Add(_status, 0, 0);
-        layout.Controls.Add(Switch(_natural, "Rare events by themselves, every 8 to 16 hours of desktop time. Off: a running one still finishes."), 0, 1);
-        layout.Controls.Add(Switch(_skip, "It starts just before the star appears, without the two minutes of glitches first."), 0, 2);
-        layout.Controls.Add(Title("Showcase"), 0, 3);
+        _natural.Margin = new Padding(0, 2, 0, 0);
+        layout.Controls.Add(_natural, 0, 1);
+        // the gap: two hour boxes under the switch, then one grey line for both
+        var gap = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(18, 0, 0, 4) };
+        var gapRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        gapRow.Controls.AddRange([Small("Every"), _gapMin, Small("to"), _gapMax, Small("hours of desktop time")]);
+        gap.Controls.Add(gapRow);
+        gap.Controls.Add(new Label { Text = "Rare events by themselves, each wait drawn at random in that range; the same number in both makes every wait that long. Off: a running one still finishes.", AutoSize = true, MaximumSize = new Size(600, 0), ForeColor = Color.DimGray, Margin = new Padding(0) });
+        layout.Controls.Add(gap, 0, 2);
+        layout.Controls.Add(Switch(_skip, "It starts just before the star appears, without the two minutes of glitches first."), 0, 3);
+        layout.Controls.Add(Title("Showcase"), 0, 4);
         // two columns of label and box: seed, star, path, jets | flare, afterglow, blast
         var choices = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 4, Margin = new Padding(0, 2, 0, 4) };
         choices.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 50));
@@ -105,17 +118,17 @@ internal sealed class SkyEventsPanel : UserControl
         Row(0, 0, "Seed", _seed); Row(0, 1, "Star", _kind); Row(0, 2, "Path", _from); Row(0, 3, "Jets", _jets);
         Row(2, 0, "Flare", _flare); Row(2, 1, "Afterglow", _afterglow); Row(2, 2, "Blast", _blast);
         _jets.Width = _kind.Width = _from.Width = 230; _flare.Width = _afterglow.Width = _blast.Width = 200;
-        layout.Controls.Add(choices, 0, 4);
+        layout.Controls.Add(choices, 0, 5);
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0, 2, 0, 0) };
         buttons.Controls.AddRange([_start, _cancel]);
-        layout.Controls.Add(buttons, 0, 5);
-        layout.Controls.Add(Title("Recent events"), 0, 6);
+        layout.Controls.Add(buttons, 0, 6);
+        layout.Controls.Add(Title("Recent events"), 0, 7);
         var histBox = new Panel { Dock = DockStyle.Fill };
         var histButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(0, 6, 0, 0) };
         histButtons.Controls.Add(_replay);
         histBox.Controls.Add(_history);
         histBox.Controls.Add(histButtons);
-        layout.Controls.Add(histBox, 0, 7);
+        layout.Controls.Add(histBox, 0, 8);
         Controls.Add(layout);
 
         _history.Columns.Add("Started", 130);
@@ -126,6 +139,10 @@ internal sealed class SkyEventsPanel : UserControl
 
         _natural.CheckedChanged += (_, _) => { if (!_filling) _sky.SetNatural(_natural.Checked); };
         _skip.CheckedChanged += (_, _) => { if (!_filling) _sky.SetShowcaseSkipsLeadIn(_skip.Checked); };
+        // the minimum never above the maximum: moving one past the other takes it along
+        _gapMin.ValueChanged += (_, _) => { if (_filling) return; if (_gapMax.Value < _gapMin.Value) _gapMax.Value = _gapMin.Value; _gapApply.Stop(); _gapApply.Start(); };
+        _gapMax.ValueChanged += (_, _) => { if (_filling) return; if (_gapMin.Value > _gapMax.Value) _gapMin.Value = _gapMax.Value; _gapApply.Stop(); _gapApply.Start(); };
+        _gapApply.Tick += (_, _) => { _gapApply.Stop(); ApplyGap(); };
         _start.Click += (_, _) => Start(ParseSeed(), new SkyEventOptions(Jets: JetChoices[_jets.SelectedIndex].Value, Star: StarChoices[_kind.SelectedIndex].Value,
             Flare: FlareChoices[_flare.SelectedIndex].Value, Afterglow: AfterglowChoices[_afterglow.SelectedIndex].Value, Blast: BlastChoices[_blast.SelectedIndex].Value, From: FromChoices[_from.SelectedIndex].Value));
         _cancel.Click += (_, _) => { if (_sky.Cancel(" from the settings window")) Report?.Invoke("Cancelled: the sky fades back to normal."); };
@@ -138,6 +155,26 @@ internal sealed class SkyEventsPanel : UserControl
         _tick.Tick += (_, _) => { if (Visible) _status.Text = _sky.StatusText(); };
         VisibleChanged += (_, _) => { if (Visible) { Refill(); _tick.Start(); } else _tick.Stop(); };
         Refill();
+    }
+
+    static NumericUpDown GapBox() => new()
+    {
+        Width = 64, DecimalPlaces = 1, Increment = (decimal)SkyEventEngine.GapStepHours,
+        Minimum = (decimal)SkyEventEngine.LeastGapHours, Maximum = (decimal)SkyEventEngine.MostGapHours, Margin = new Padding(0, 4, 6, 0),
+    };
+
+    void ApplyGap()
+    {
+        if (IsDisposed) return;
+        try
+        {
+            _sky.SetGap((double)_gapMin.Value, (double)_gapMax.Value, " from the settings window");
+            Report?.Invoke($"Natural events every {_sky.GapText()} of desktop time.");
+        }
+        catch (ArgumentOutOfRangeException ex) { Report?.Invoke(ex.Message); }
+        _filling = true;   // show the range as kept (rounded to half hours)
+        _gapMin.Value = (decimal)_sky.GapMinHours; _gapMax.Value = (decimal)_sky.GapMaxHours;
+        _filling = false;
     }
 
     /// <summary>The seed box: empty for a new seed; -1 if it holds something that is not a seed.</summary>
@@ -182,6 +219,11 @@ internal sealed class SkyEventsPanel : UserControl
         _status.Text = _sky.StatusText();
         _natural.Checked = !st.NaturalOff;
         _skip.Checked = st.ShowcaseSkipsLeadIn;
+        if (!_gapApply.Enabled && !_gapMin.Focused && !_gapMax.Focused)   // not while the user is changing them
+        {
+            _gapMin.Value = (decimal)_sky.GapMinHours;
+            _gapMax.Value = (decimal)_sky.GapMaxHours;
+        }
         _cancel.Enabled = _sky.Current != null;
         _history.BeginUpdate();
         _history.Items.Clear();
@@ -197,7 +239,11 @@ internal sealed class SkyEventsPanel : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _sky.Changed -= Refill; _tick.Dispose(); }
+        if (disposing)
+        {
+            if (_gapApply.Enabled) { _gapApply.Stop(); try { _sky.SetGap((double)_gapMin.Value, (double)_gapMax.Value, " from the settings window"); } catch (ArgumentOutOfRangeException) { } }
+            _sky.Changed -= Refill; _tick.Dispose(); _gapApply.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

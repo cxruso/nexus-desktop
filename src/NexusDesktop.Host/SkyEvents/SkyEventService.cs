@@ -151,6 +151,23 @@ internal sealed class SkyEventService : IDisposable
         Save(); Changed?.Invoke();
     }
 
+    /// <summary>The range between natural events, in hours of desktop time (D96). The wait under way is drawn again; the
+    /// time already counted stays. Throws ArgumentOutOfRangeException for a range the user cannot set.</summary>
+    public void SetGap(double minHours, double maxHours, string from = "")
+    {
+        if (!_engine.SetGap(minHours, maxHours)) return;
+        Log.Info($"sky events: natural events every {GapText()} of desktop time{from}; the next after {Hours(Math.Max(0, _engine.State.NextGap - _engine.State.VisibleSinceLast))} more visible time");
+        Save(); Changed?.Invoke();
+    }
+
+    /// <summary>The range between natural events, for people: "8-16 h", or "10 h" when both ends are the same.</summary>
+    public string GapText() => _engine.GapMinHours == _engine.GapMaxHours
+        ? FormattableString.Invariant($"{_engine.GapMinHours:0.#} h")
+        : FormattableString.Invariant($"{_engine.GapMinHours:0.#}-{_engine.GapMaxHours:0.#} h");
+
+    public double GapMinHours => _engine.GapMinHours;
+    public double GapMaxHours => _engine.GapMaxHours;
+
     public void SetShowcaseSkipsLeadIn(bool on)
     {
         if (_engine.State.ShowcaseSkipsLeadIn == on) return;
@@ -163,7 +180,7 @@ internal sealed class SkyEventService : IDisposable
     public string StatusText()
     {
         var c = _engine.Current;
-        if (c == null) return HoursToNext is double h ? FormattableString.Invariant($"No event. Next natural one in about {h:0.#} h of desktop time") : "No event. Natural events are off";
+        if (c == null) return HoursToNext is double h ? FormattableString.Invariant($"No event. Next natural one in about {h:0.#} h of desktop time (every {GapText()})") : "No event. Natural events are off";
         var at = c.Tau < SkyEventEngine.LeadIn ? "lead-in" : c.InAfterglow ? "afterglow" : "running";
         var left = c.End is double e ? FormattableString.Invariant($", {Math.Max(0, e - c.Tau) / 60:0} min left") : "";
         return $"{(c.Showcase ? "Showcase" : "Natural event")}, seed {c.Seed}: {at}{left}{(Advancing(c) ? "" : " (waiting for the desktop)")}";
@@ -184,7 +201,7 @@ internal sealed class SkyEventService : IDisposable
     }
 
     /// <summary>Dev pipe: sky-event status | start [seed] [rate] [jets=..] [kind=..] | cancel | rate &lt;x&gt; | seek &lt;s&gt; |
-    /// due (make the natural event due now) | natural on|off | skip on|off (the showcase's lead-in).</summary>
+    /// due (make the natural event due now) | natural on|off | skip on|off (the showcase's lead-in) | gap &lt;min h&gt; &lt;max h&gt;.</summary>
     public string Command(string[] p)
     {
         var sub = p.Length > 1 ? p[1] : "status";
@@ -195,6 +212,7 @@ internal sealed class SkyEventService : IDisposable
                 {
                     visible = Visible, showcaseVisible = ShowcaseVisible, status = StatusText(), natural = !_engine.State.NaturalOff,
                     skipLeadIn = _engine.State.ShowcaseSkipsLeadIn, visibleSinceLastH = _engine.State.VisibleSinceLast / 3600, nextGapH = _engine.State.NextGap / 3600,
+                    gapMinH = _engine.GapMinHours, gapMaxH = _engine.GapMaxHours,
                     current = _engine.Current, history = _engine.State.History.TakeLast(5),
                 });
             case "start":
@@ -221,6 +239,14 @@ internal sealed class SkyEventService : IDisposable
                 SetNatural(p.Length < 3 || p[2] != "off"); return _engine.State.NaturalOff ? "natural off" : "natural on";
             case "skip":
                 SetShowcaseSkipsLeadIn(p.Length < 3 || p[2] != "off"); return _engine.State.ShowcaseSkipsLeadIn ? "skip on" : "skip off";
+            case "gap":
+                try
+                {
+                    double lo = double.Parse(p[2], CultureInfo.InvariantCulture), hi = p.Length > 3 ? double.Parse(p[3], CultureInfo.InvariantCulture) : lo;
+                    SetGap(lo, hi, " from the pipe");
+                    return FormattableString.Invariant($"gap {GapText()}, next after {(_engine.State.NextGap - _engine.State.VisibleSinceLast) / 3600:0.00} h");
+                }
+                catch (Exception ex) when (ex is ArgumentOutOfRangeException or FormatException or IndexOutOfRangeException) { return "bad gap: " + ex.Message; }
             case "rate":
                 if (!_engine.SetRate(double.Parse(p[2], CultureInfo.InvariantCulture))) return "no event";
                 Broadcast(); return $"rate {_engine.Current!.Rate}";
@@ -234,7 +260,7 @@ internal sealed class SkyEventService : IDisposable
                     _engine = new SkyEventEngine(s with { VisibleSinceLast = s.NextGap });
                     return "due";
                 }
-            default: return "sky-event status | start [seed] [rate=x] [jets=auto|off|tilted|aligned|facing] [star=M|K|G|F/A|B|O|WR|giant] [flare=faint|bright] [afterglow=short|long] [blast=normal|big] [from=left|right|above|below] | cancel | rate <x> | seek <s> | due | natural on|off | skip on|off";
+            default: return "sky-event status | start [seed] [rate=x] [jets=auto|off|tilted|aligned|facing] [star=M|K|G|F/A|B|O|WR|giant] [flare=faint|bright] [afterglow=short|long] [blast=normal|big] [from=left|right|above|below] | cancel | rate <x> | seek <s> | due | natural on|off | skip on|off | gap <min h> [max h]";
         }
     }
 

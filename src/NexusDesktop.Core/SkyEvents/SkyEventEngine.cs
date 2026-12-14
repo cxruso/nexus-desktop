@@ -46,10 +46,12 @@ public sealed record SkyEventHistoryEntry(long Id, string Kind, int Seed, bool S
 
 /// <summary>Everything the scheduler keeps across restarts (sky-events.json). NaturalOff: no new natural events (a
 /// running one finishes; the user, D89); ShowcaseSkipsLeadIn: a showcase starts just before the star (the user's
-/// toggle, D89). Both are off in a file from before Phase 6.</summary>
+/// toggle, D89). Both are off in a file from before Phase 6. GapMinHours, GapMaxHours: the user's range between natural
+/// events (D96); null in a file from before it: the default 8-16 h.</summary>
 public sealed record SkyEventState(
     double VisibleSinceLast, double NextGap, uint Rng, long NextId, SkyEvent? Current,
-    IReadOnlyList<SkyEventHistoryEntry> History, DateTime SavedUtc, bool NaturalOff = false, bool ShowcaseSkipsLeadIn = false);
+    IReadOnlyList<SkyEventHistoryEntry> History, DateTime SavedUtc, bool NaturalOff = false, bool ShowcaseSkipsLeadIn = false,
+    double? GapMinHours = null, double? GapMaxHours = null);
 
 /// <summary>What one tick changed.</summary>
 public enum SkyEventChange { None, Started, Advanced, Ended }
@@ -63,8 +65,10 @@ public sealed class SkyEventEngine
 {
     public const string KindTde = "tde";
     public const int GeneratorVersion = 6;   // with tde-generator.js's GENERATOR_VERSION (3: orbits placed by the Phase 7 choreography; 4: a minute longer approach; 5: an integrated capture path; 6: the last 40 s kept in view)
-    /// <summary>Gap between natural events in desktop-visible seconds: 8 to 16 hours, uniform (the user, D84).</summary>
+    /// <summary>The default gap between natural events in desktop-visible seconds: 8 to 16 hours, uniform (the user, D84).</summary>
     public const double MinGap = 8 * 3600, MaxGap = 16 * 3600;
+    /// <summary>The range the user can set (D96): hours, in half-hour steps. The same number twice: always that long.</summary>
+    public const double LeastGapHours = 0.5, MostGapHours = 72, GapStepHours = 0.5;
     public const double MinRate = 0.25, MaxRate = 64;
     /// <summary>An event whose page never reported its length is ended after this much event time.</summary>
     public const double UnreportedLimit = 2400;
@@ -125,7 +129,7 @@ public sealed class SkyEventEngine
         {
             uint rng = _s.Rng;
             int seed = DrawSeed(ref rng);
-            double gap = DrawGap(ref rng);
+            double gap = DrawGap(ref rng, GapMinHours, GapMaxHours);
             _s = _s with { Rng = rng, VisibleSinceLast = 0, NextGap = gap };
             Begin(seed, showcase: false, rate: 1, new SkyEventOptions(), nowUtc);
             change = SkyEventChange.Started;
@@ -138,6 +142,31 @@ public sealed class SkyEventEngine
 
     /// <summary>Natural events on or off. Off, none starts and the counter waits; a running one finishes (D89).</summary>
     public void SetNatural(bool on) => _s = _s with { NaturalOff = !on };
+
+    /// <summary>The range between natural events now, in hours (the user's, or the default 8-16).</summary>
+    public double GapMinHours => _s.GapMinHours ?? MinGap / 3600;
+    public double GapMaxHours => _s.GapMaxHours ?? MaxGap / 3600;
+
+    /// <summary>Whether a range is one the user can set: 0.5 to 72 h, half-hour steps, the minimum not above the maximum.</summary>
+    public static bool ValidGap(double minHours, double maxHours) =>
+        OnStep(minHours) && OnStep(maxHours) && minHours <= maxHours;
+
+    static bool OnStep(double h) => double.IsFinite(h) && h >= LeastGapHours && h <= MostGapHours && Math.Abs(h / GapStepHours - Math.Round(h / GapStepHours)) < 1e-9;
+
+    /// <summary>The user's range between natural events (D96), rounded to half hours. The wait under way is drawn again
+    /// from the new range; the visible time already counted toward it is kept, so a shorter range can make the next
+    /// event due at once. False if the range is the same as now; throws if it is not one the user can set.</summary>
+    public bool SetGap(double minHours, double maxHours)
+    {
+        minHours = Math.Round(minHours / GapStepHours) * GapStepHours;
+        maxHours = Math.Round(maxHours / GapStepHours) * GapStepHours;
+        if (!ValidGap(minHours, maxHours)) throw new ArgumentOutOfRangeException(nameof(minHours), FormattableString.Invariant($"the range must be {LeastGapHours}-{MostGapHours} h in half hours, the minimum not above the maximum"));
+        if (minHours == GapMinHours && maxHours == GapMaxHours) return false;
+        uint rng = _s.Rng;
+        double gap = DrawGap(ref rng, minHours, maxHours);
+        _s = _s with { Rng = rng, NextGap = gap, GapMinHours = minHours, GapMaxHours = maxHours };
+        return true;
+    }
 
     /// <summary>Whether a showcase skips the lead-in (D89).</summary>
     public void SetShowcaseSkipsLeadIn(bool on) => _s = _s with { ShowcaseSkipsLeadIn = on };
@@ -231,6 +260,7 @@ public sealed class SkyEventEngine
 
     /// <summary>xorshift32: small, and its whole state fits in the file.</summary>
     static uint Next(ref uint x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
-    static double DrawGap(ref uint rng) => MinGap + (MaxGap - MinGap) * (Next(ref rng) / 4294967296.0);
+    static double DrawGap(ref uint rng) => DrawGap(ref rng, MinGap / 3600, MaxGap / 3600);
+    static double DrawGap(ref uint rng, double minHours, double maxHours) => 3600 * (minHours + (maxHours - minHours) * (Next(ref rng) / 4294967296.0));
     static int DrawSeed(ref uint rng) => (int)(Next(ref rng) % 2_000_000_000u) + 1;
 }

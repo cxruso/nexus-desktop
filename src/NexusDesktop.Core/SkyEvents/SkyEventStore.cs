@@ -52,7 +52,10 @@ public static class SkyEventStore
     public static string? Check(SkyEventState s)
     {
         if (!double.IsFinite(s.VisibleSinceLast) || s.VisibleSinceLast < 0) return "bad visibleSinceLast";
-        if (!(s.NextGap >= SkyEventEngine.MinGap && s.NextGap <= SkyEventEngine.MaxGap)) return "nextGap outside 8-16 h";
+        if ((s.GapMinHours == null) != (s.GapMaxHours == null)) return "only one end of the gap range";
+        double lo = s.GapMinHours ?? SkyEventEngine.MinGap / 3600, hi = s.GapMaxHours ?? SkyEventEngine.MaxGap / 3600;
+        if (!SkyEventEngine.ValidGap(lo, hi)) return "bad gap range";
+        if (!(s.NextGap >= lo * 3600 - 1e-6 && s.NextGap <= hi * 3600 + 1e-6)) return FormattableString.Invariant($"nextGap outside {lo}-{hi} h");
         if (s.NextId < 1) return "bad nextId";
         if (s.Current is { } c)
         {
