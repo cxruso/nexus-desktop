@@ -10,9 +10,15 @@ const mixv = (a, b, k) => a.map((x, i) => x + (b[i] - x) * k);
  * The star's ignition (Phase 7): as it plunges into the disc it turns whiter and brighter over its last BLAST.ignite
  * seconds, up to 0.35 of this. gain: its brightness, times its own; size: how much the body grows (negative: it
  * shrinks into a compact white-hot core); glowGain: the glow's brightness (lower than gain: with the full gain the
- * glow is a flat white ball). (From the breakup flash of the endings removed in Phase 6, D89.)
+ * glow is a flat white ball; 6 until 14.12.: with the glow turning white too, a blue star's grew 7 times and spread a
+ * blue-white haze over the hole, the user saw it on a G star as well). The glow keeps the star's hue, a little whiter
+ * at the same luminance, and draws in tight round the star as it ignites (tde-shader.js starGlow, by uStarRound).
+ * gain 30 until 14.12.: the body up to 11.5 times as bright, far over the bloom's threshold, so the room's bloom spread a
+ * white haze over the hole and its shadow (worst for big, hot stars, lensed into long crescents near the hole); the
+ * flash proper is the blast's, a moment later, so the ignition only builds up to it.
+ * (From the breakup flash of the endings removed in Phase 6, D89.)
  */
-export const FLASH = { gain: 30, glowGain: 6, white: [1, 0.96, 0.82], size: -0.45 };
+export const FLASH = { gain: 6, glowGain: 2.5, white: [1, 0.96, 0.82], size: -0.45 };
 /**
  * The star's look (Phase 7): body, the brightness of its body (times the generator's surface brightness; below 1 so
  * the limb and surface show instead of one overexposed colour); glow, the corona's brightness (times the same), which
@@ -244,7 +250,9 @@ export function apply(u, p, tau, pixelAngle, presence = 1) {
   u.uStarPx.value = pixelAngle * dist / B;
   u.uStarGlowR.value = Math.sqrt(A * B);
   u.uStarRound.value = Math.min(1, fl);
-  u.uStarGlowCol.value.fromArray(col).multiplyScalar(bright * look.glow * (p.star.glow ?? 1) * (1 + FLASH.glowGain * fl) / (1 + FLASH.gain * fl));
+  // the glow: the star's hue, whitened as the body is but at the star colour's own luminance (FLASH)
+  const gcol = luma(lc) / Math.max(1e-6, luma(col));
+  u.uStarGlowCol.value.fromArray(col).multiplyScalar(gcol * bright * look.glow * (p.star.glow ?? 1) * (1 + FLASH.glowGain * fl) / (1 + FLASH.gain * fl));
   u.uStarSeed.value = (p.seed % 997) * 0.37;
   u.uStarWind.value = p.star.wind ?? 0.3;   // the corona's wind (tde-shader.js starGlow)
   // the corona's wide part, gone as the star nears the hole (from just outside the disc's edge, CORONA_NEAR)

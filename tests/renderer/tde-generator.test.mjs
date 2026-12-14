@@ -73,6 +73,27 @@ test('interference: only in the lead-in and stages A-B, short, the same for the 
   }
 });
 
+test('the star stays in the window through its last 40 s (generator 6)', async () => {
+  // before generator 6, 175 of 400 events had the star out of the window for 10 s or more of its last 40 s; now 11
+  const { prepare, apply } = await import('../../src/NexusDesktop.Host/renderer/js/scene/sky/events/tde-timeline.js');
+  const { eventUniforms } = await import('../../src/NexusDesktop.Host/renderer/js/scene/sky/events/tde-shader.js');
+  const v = skyView(TO_LOCAL, CAM_LOCAL), u = eventUniforms();
+  u.uCamLocal = { value: { toArray: () => CAM_LOCAL } };
+  let long = 0;
+  for (let s = 1; s <= 60; s++) {
+    const p = prepare(generate(s * 7919, v, hostOptions({}))), T = p.spag.tGone;
+    let run = 0, worst = 0;
+    for (let tau = T - 40; tau < T - 0.25; tau += 0.5) {
+      apply(u, p, tau, 0.00097, 1);
+      const P = u.uStarPos.value;
+      run = v.angles([P.x, P.y, P.z]).inWindow ? 0 : run + 0.5;
+      worst = Math.max(worst, run);
+    }
+    if (worst >= 10) long++;
+  }
+  assert.ok(long <= 5, `${long} of 60 events have the star out of the window for 10 s or more of its last 40 s`);
+});
+
 test('the host keeps the same generator version and lead-in (SkyEventEngine.cs)', async () => {
   const { readFileSync } = await import('node:fs');
   const cs = readFileSync(new URL('../../src/NexusDesktop.Core/SkyEvents/SkyEventEngine.cs', import.meta.url), 'utf8');

@@ -31,6 +31,7 @@ const FUNCTIONS = /* glsl */`
   }
 
   float gStarImp, gStarNear, gStarCov;   // per ray, for the star's glow (starGlow)
+  float gStarW, gStarMu; vec3 gStarHs;   // and for its surface (starTake, starShade)
   vec3 gStarDir, gStarRay;                         // and where round the star the ray passes closest (its own frame), for its rim
 
   // the star's surface (Phase 7): a cellular pattern for granulation (F2 - F1 of a 3D Worley noise: ~0.5 in a cell's
@@ -68,8 +69,8 @@ const FUNCTIONS = /* glsl */`
   vec3 sTurn(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
 
   // the star: an ellipsoid (long axis uStarAxis, pointing the way it moves); hit parameter along p + s d within
-  // [0, sMax], its light and its coverage (the outline is smoothed over about a pixel)
-  bool starHit(vec3 p, vec3 d, float sMax, out float s, out vec3 col, out float cov) {
+  // [0, sMax] and its coverage (the outline is smoothed over about a pixel). Its light is starShade's.
+  bool starHit(vec3 p, vec3 d, float sMax, out float s, out float cov) {
     vec3 q = p - uStarPos;
     float qa = dot(q, uStarAxis), da = dot(d, uStarAxis);
     vec3 qs = (q - qa * uStarAxis) / uStarB + uStarAxis * (qa / uStarA);
@@ -84,8 +85,25 @@ const FUNCTIONS = /* glsl */`
     s = (-B - sqrt(D)) / A;
     if (s < 0.0 || s > sMax) return false;
     vec3 hs = qs + s * ds;
-    vec3 nrm = normalize(hs);   // the surface's normal (the star's own frame; a round star's is the hole frame's)
-    float mu = clamp(dot(nrm, -normalize(ds)), 0.0, 1.0);
+    // its surface is shaded once per pixel, at the first hit (starShade): where, and how squarely it is seen
+    if (gStarW == 0.0) { gStarHs = hs; gStarMu = clamp(dot(normalize(hs), -normalize(ds)), 0.0, 1.0); }
+    // the outline over about a pixel: how close the ray passes to the centre, in the star's own radii
+    float imp = sqrt(max(0.0, C + 1.0 - B * B / A));
+    cov = 1.0 - smoothstep(1.0 - min(0.5, 1.5 * uStarPx), 1.0, imp);
+    gStarCov = max(gStarCov, cov);
+    return true;
+  }
+
+  // a hit on the star counts by how much of the pixel's light it gives (the transmittance there times its coverage);
+  // the surface is shaded once, at the first hit taken (starHit keeps it until one is), and added with the sum of the
+  // weights (Phase 8: shaded at each of the five places a ray can hit the star, the shading was inlined five times
+  // and the shader took 8 s to compile; a ray hits the star once, a second partial hit only at its outline, so the
+  // picture is the same)
+  void starTake(float w) { gStarW += w; }
+  // the star's surface where it was hit (gStarHs, in its own frame; gStarMu the cosine of the angle it is seen at)
+  vec3 starShade() {
+    vec3 col, nrm = normalize(gStarHs);   // the surface's normal (the star's own frame; a round star's is the hole frame's)
+    float mu = gStarMu;
     vec3 hue = uStarCol / max(max(uStarCol.r, uStarCol.g), max(uStarCol.b, 1e-6));
     float hot = hue.b;   // its type, from the colour: ~0 a red dwarf .. 1 the blue stars
     // the surface turns: about a tilted axis of its own, a turn in about 50 s
@@ -145,11 +163,7 @@ const FUNCTIONS = /* glsl */`
     vec3 toHole = -normalize(uStarPos);
     float lit = max(0.0, dot(nrm, toHole)), r2 = dot(uStarPos, uStarPos);
     col += vec3(1.0, 0.52, 0.2) * lit * lit * 0.5 * (1.0 + 0.6 * uFlare) / (1.0 + r2 / 30.0) * length(uStarCol);
-    // the outline over about a pixel: how close the ray passes to the centre, in the star's own radii
-    float imp = sqrt(max(0.0, C + 1.0 - B * B / A));
-    cov = 1.0 - smoothstep(1.0 - min(0.5, 1.5 * uStarPx), 1.0, imp);
-    gStarCov = max(gStarCov, cov);
-    return true;
+    return col;
   }
 
   // the star in the disc and the blast on it (Phase 7): applied to every disc sample (hit: on the disc, hole frame), so
@@ -199,6 +213,7 @@ const FUNCTIONS = /* glsl */`
     if (uStarOn < 0.5) return vec3(0.0);
     // in the star's own shape; round (in its mean radius) while it flashes
     float e = mix(max(0.0, gStarImp - 1.0), max(0.0, gStarNear / uStarGlowR - 1.0), uStarRound);
+    e *= 1.0 + 5.0 * uStarRound;   // drawn in tight as it ignites (FLASH in tde-timeline.js)
     // the detonation (plunge): over everything, the hole included; from where it went in (gStarNear, lensed with it)
     float b = gStarNear / uBlastR;
     // a ragged, flickering rim just off the limb (section 4: the hard edge read as solid): flames of the star's light,
@@ -287,10 +302,10 @@ const FUNCTIONS = /* glsl */`
   // the event objects along a straight piece of a ray: from p along unit d for length L, in order (jets, star)
   void straightPart(vec3 p, vec3 d, float L, bool jets, inout vec3 acc, inout float trans, inout bool hidden) {
     if (trans <= 0.0 || L <= 0.0) return;
-    float sS = 1e9, sh, cov = 0.0; vec3 starCol = vec3(0.0);
-    if (uStarOn > 0.5 && starHit(p, d, L, sh, starCol, cov)) sS = sh;
+    float sS = 1e9, sh, cov = 0.0;
+    if (uStarOn > 0.5 && starHit(p, d, L, sh, cov)) sS = sh;
     if (jets) acc += trans * jetSeg(p, d * min(min(L, sS), 900.0));
-    if (sS < 1e8) { acc += trans * starCol * cov; trans *= 1.0 - cov; hidden = trans <= 0.001; }
+    if (sS < 1e8) { starTake(trans * cov); trans *= 1.0 - cov; hidden = trans <= 0.001; }
   }
 
 `;
@@ -345,6 +360,7 @@ const PATCHES = [
   `    float b = uDist * sinT;
     vec3 acc = vec3(0.0); float trans = 1.0; bool hid = false;
     gStarImp = 1e9; gStarNear = 1e9; gStarCov = 0.0; gStarDir = vec3(1.0, 0.0, 0.0); gStarRay = vec3(0.0, 0.0, 1.0);
+    gStarW = 0.0; gStarMu = 1.0; gStarHs = vec3(0.0, 0.0, 1.0);
     bool anyEv = uStarOn + uJetOn > 0.5 || uImpAge > 0.0;   // the blast's marks on the disc outlast the star
     bool jetsHere = uJetOn > 0.5;
     if (jetsHere) {
@@ -393,14 +409,14 @@ const PATCHES = [
         trans *= 1.0 - dc.a;
       }`,
   `      vec3 dseg = pn - p;
-      float sD = 2.0, sS = 2.0; vec3 starCol = vec3(0.0);
+      float sD = 2.0, sS = 2.0;
       if (sign(pn.y) != sign(p.y)) sD = p.y / (p.y - pn.y);
       float sh, cov = 0.0;
-      if (uStarOn > 0.5 && starHit(p, dseg, 1.0, sh, starCol, cov)) sS = sh;
+      if (uStarOn > 0.5 && starHit(p, dseg, 1.0, sh, cov)) sS = sh;
       for (int k = 0; k < 2; k++) {
         float sm = min(sD, sS);
         if (sm > 1.0 || trans <= 0.02) break;
-        if (sm == sS) { acc += trans * starCol * cov; trans *= 1.0 - cov; sS = 2.0; if (trans <= 0.001) { trans = 0.0; break; } continue; }
+        if (sm == sS) { starTake(trans * cov); trans *= 1.0 - cov; sS = 2.0; if (trans <= 0.001) { trans = 0.0; break; } continue; }
         vec4 dc = disc(mix(p, pn, sD), normalize(v)); if (anyEv) dc = eventOnDisc(mix(p, pn, sD), dc); acc += trans * dc.rgb; trans *= 1.0 - dc.a; sD = 2.0;
       }
       if (jetsHere && (i % ${JET_EVERY} == ${JET_EVERY - 1} || trans <= 0.0)) { acc += 0.5 * (jt + trans) * jetSeg(jp, pn - jp); jp = pn; jt = trans; }
@@ -411,14 +427,14 @@ const PATCHES = [
   ['    vl = rotateToward(vl, toHole, (1.0 + dot(vl, toHole)) / max(bOut, 1e-3));\n', `    vl = rotateToward(vl, toHole, (1.0 + dot(vl, toHole)) / max(bOut, 1e-3));
     {
       if (jetsHere) acc += trans * (jetSeg(jp, p - jp) + jetSeg(p, vl * 900.0));
-      float sS = 1e9; vec3 starCol;
+      float sS = 1e9;
       float sh, cov = 0.0;
-      if (uStarOn > 0.5 && starHit(p, vl, 1e6, sh, starCol, cov)) sS = sh;
-      if (sS < 1e8) { acc += trans * starCol * cov; trans *= 1.0 - cov; if (trans <= 0.001) return acc; }
+      if (uStarOn > 0.5 && starHit(p, vl, 1e6, sh, cov)) sS = sh;
+      if (sS < 1e8) { starTake(trans * cov); trans *= 1.0 - cov; if (trans <= 0.001) return acc; }
     }
 `],
   ['      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale);',
-    '      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale) + uFlareHalo * exp(-ang / (uHaloScale * 0.5)) + leftGlow();\n      col += starGlow();'],   // uFlareHalo: the flare's glow round the hole, never over its shadow (FLARE_LOOK)
+    '      if (!captured) col += uHaloColour * uHaloStrength * exp(-ang / uHaloScale) + uFlareHalo * exp(-ang / (uHaloScale * 0.5)) + leftGlow();\n      if (gStarW > 0.0) col += gStarW * starShade();\n      col += starGlow();'],   // uFlareHalo: the flare's glow round the hole, never over its shadow (FLARE_LOOK)
   // the soft cap eases while the flare runs, so the flare is brighter, not just flatter
   // the star's body mostly escapes the cap (Phase 7, the look): capped, a bright star came out grey
   ['    col /= 1.0 + 0.4 * lum;', '    col /= 1.0 + uCapK * (1.0 - 0.85 * gStarCov) * lum;'],

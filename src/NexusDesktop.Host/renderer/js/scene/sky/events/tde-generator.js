@@ -305,6 +305,9 @@ export function entrySide(o, path, view) {
   return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'above' : 'below');
 }
 
+/** The star's last seconds before it detonates, by time (scoreOrbit): how long, a point every how many s, its weight. */
+export const LATE = { secs: 40, every: 2, w: 1.5 };
+
 function scoreOrbit(o, path, tauP, view) {
   let inside = 0, total = 0, holo = 0;
   const pts = [], DEG = Math.PI / 180, { T, X, Y, TH } = path;
@@ -318,6 +321,12 @@ function scoreOrbit(o, path, tauP, view) {
     if (TH[i] >= nextTh) { pts.push([X[i], Y[i], TH[i] <= 90 * DEG ? 3 : 2.5]); nextTh = TH[i] + (TH[i] < 90 * DEG ? 13 : 25) * DEG; }
   }
   pts.push([X[land.i], Y[land.i], land.inDisc ? 6 : 2]);
+  // and its last LATE.secs seconds by time, a point every LATE.every s (Phase 8: weighed only by angle, the slow end of
+  // the way in counted little, and in 175 of 400 events the star was out of the window for 10 s or more of its last
+  // 40 s); these get no credit outside the window
+  for (let i = land.i, next = T[land.i]; i >= 0 && T[i] >= T[land.i] - LATE.secs; i--) {
+    if (T[i] <= next) { pts.push([X[i], Y[i], LATE.w, true]); next = T[i] - LATE.every; }
+  }
   // a swing seen nearly edge-on shows as a hairpin, the star turning back on itself: the sharpest turn on screen
   // between neighbouring points of the swing and spiral, where the window shows it, counts against the view
   let hairpin = 0, prev = null, prevA = null;
@@ -331,12 +340,12 @@ function scoreOrbit(o, path, tauP, view) {
     prevA = a;
   }
   let nearCam = 1e9;
-  for (const [x, y, wt] of pts) {
+  for (const [x, y, wt, late] of pts) {
     const P = v3.add(v3.mul(o.e1, x), v3.mul(o.e2, y));
     nearCam = Math.min(nearCam, v3.len(v3.sub(P, view.cam)));
     const a = view.angles(P);
     total += wt;
-    if (a.inWindow) inside += wt * (0.4 + 0.6 * smoothstep(0, EDGE, a.inset)); else inside += wt * 0.4 * Math.max(0, 1 - a.outBy / 12);
+    if (a.inWindow) inside += wt * (0.4 + 0.6 * smoothstep(0, EDGE, a.inset)); else if (!late) inside += wt * 0.4 * Math.max(0, 1 - a.outBy / 12);
     if (a.inHolo) holo += wt;
   }
   // a path seen exactly edge-on is a line, and one passing by the ship fills the window: avoid both
@@ -387,8 +396,9 @@ function discInjection(o, rp) {
 
 // 2: the lead-in (LEAD) before the star, so the host's clock means something else; 3: orbits chosen by how the
 // choreography shows (Phase 7), so a seed gives another orbit; 4: the approach APPROACH_EXTRA seconds longer; 5: one
-// integrated path, caught and spiralling in (tde-spaghetti.js), so every seed's path is new
-export const GENERATOR_VERSION = 5;
+// integrated path, caught and spiralling in (tde-spaghetti.js), so every seed's path is new; 6: the star's last 40 s
+// scored by time and kept in the window (scoreOrbit, LATE), so a seed may get another orientation
+export const GENERATOR_VERSION = 6;
 
 /** Seconds added to the star's approach in generator 4 (the user, 14.12.: smaller for longer, the fall speeding up) */
 export const APPROACH_EXTRA = 60;
