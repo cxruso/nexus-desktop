@@ -234,6 +234,59 @@ public class ForagingTests
     }
 
     [Fact]
+    public void Ants_go_left_as_often_as_right()
+    {
+        int left = 0, right = 0;
+        for (ulong seed = 1; seed <= 6; seed++)
+        {
+            // the same to both sides: a flat field with a shaft and a chamber in the middle
+            var s = new ColonySim(seed);
+            s.Enqueue(new AddEnclosure(121, 60, Climate.Default));
+            s.Enqueue(new SetMaterial(1, 1, 20, 119, 39, Material.Soil));
+            s.Enqueue(new SetMaterial(1, 58, 20, 5, 30, Material.Open));
+            s.Enqueue(new SetMaterial(1, 50, 46, 21, 9, Material.Open));
+            s.Enqueue(new AddAnts(1, 60.5f, 52.5f, Caste.Queen, 1));
+            s.Enqueue(new AddAnts(1, 60.5f, 50.5f, Caste.Worker, 100));
+            var inside = new HashSet<long>();
+            for (int t = 0; t < 20 * 1_200; t++)
+            {
+                s.Step();
+                foreach (var a in s.Ants)
+                    if (a.X > 50 && a.X < 71) inside.Add(a.Id);
+                    else if (inside.Remove(a.Id)) { if (a.X < 60) left++; else right++; }
+            }
+        }
+        Assert.True(left + right > 200, $"only {left + right} went out");
+        Assert.InRange(left / (double)(left + right), 0.4, 0.6);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void One_find_does_not_empty_the_nest_and_the_other_is_found_meanwhile(int seed)
+    {
+        var s = Headquarters((ulong)seed, 140);
+        s.Enqueue(new AddFood(1, 58.5f, 80.5f, FoodKind.Sugar, 60));
+        s.Enqueue(new AddFood(1, 224.5f, 80.5f, FoodKind.Protein, 40));
+        s.Step();
+        int most = 0;
+        double bothFound = 0;
+        for (int second = 1; second <= 15 * 60; second++)
+        {
+            s.Run(20);
+            int busy = 0;
+            foreach (var a in s.Ants) if (a.Behaviour == Behaviour.FollowTrail || a.Carries != Load.None || a.Target != 0) busy++;
+            most = Math.Max(most, busy);
+            int left(FoodKind k) => s.Food.Where(f => !f.Stored && f.Kind == k).Sum(f => f.Loads);
+            if (bothFound == 0 && left(FoodKind.Sugar) < 60 && left(FoodKind.Protein) < 40) bothFound = second / 60.0;
+        }
+        Assert.InRange(most, 10, 70);                                     // it was over 90 of them
+        Assert.InRange(bothFound, 0.01, 6);                               // it took 8 minutes and more
+        Assert.Equal(100, s.StoredLoads);
+    }
+
+    [Fact]
     public void The_air_gets_staler_inwards_and_leads_out()
     {
         var s = Headquarters(1, 30);

@@ -9,12 +9,12 @@ namespace NexusDesktop.Colony.Persistence;
 /// <summary>
 /// A saved colony as bytes: "NXCL", the version, the checksum of the contents, then the contents, compressed.
 /// Reading never trusts the file: anything damaged or impossible is an <see cref="InvalidDataException"/>.
-/// Versions 1 to 3 were only ever used while this was first written, so they are not read any more.
+/// Versions 1 to 4 were only ever used while this was first written, so they are not read any more.
 /// When the contents change, raise <see cref="Version"/> and keep reading the older ones.
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 4;
+    public const int Version = 5;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
     public static void Write(ColonySim sim, Stream to)
@@ -78,7 +78,7 @@ public static class ColonyFormat
             w.Write((byte)a.Behaviour); w.Write(a.BehaviourTick); w.Write(a.WantHeading); w.Write(a.WantSpeed);
             w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
             w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
-            w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil);
+            w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil); w.Write(a.Scouts); w.Write(a.FoundMark);
             var (state, increment) = a.Rng.State;
             w.Write(state); w.Write(increment);
         }
@@ -136,12 +136,12 @@ public static class ColonyFormat
             a.Eagerness = r.ReadSingle(); a.Carries = (Load)r.ReadByte(); a.HomeMark = r.ReadSingle(); a.FoodMark = r.ReadSingle();
             a.Target = r.ReadInt64(); a.TargetTick = r.ReadInt64(); a.BusyUntil = r.ReadInt64(); a.IgnoresUntil = r.ReadInt64();
             a.HomeX = r.ReadSingle(); a.HomeY = r.ReadSingle(); a.Best = r.ReadSingle(); a.BestTick = r.ReadInt64();
-            a.DetourUntil = r.ReadInt64(); a.StirsUntil = r.ReadInt64();
+            a.DetourUntil = r.ReadInt64(); a.StirsUntil = r.ReadInt64(); a.Scouts = r.ReadBoolean(); a.FoundMark = r.ReadSingle();
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
                 && a.Eagerness is >= 0 and <= 1 && Enum.IsDefined(a.Carries) && a.HomeMark is >= 0 and <= 1e6f && a.FoodMark is >= 0 and <= 1e6f
-                && float.IsFinite(a.HomeX) && float.IsFinite(a.HomeY) && float.IsFinite(a.Best)
+                && a.FoundMark is >= 0 and <= 1e6f && float.IsFinite(a.HomeX) && float.IsFinite(a.HomeY) && float.IsFinite(a.Best)
                 && a.BornTick >= 0 && a.BornTick <= tick && a.BehaviourTick >= 0 && a.BehaviourTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
             last = a.Id;
         }

@@ -45,6 +45,8 @@ public struct Ant
     public Load Carries;
     /// <summary>The strength it marks its way with: full at the nest (at the food), less the further it has come.</summary>
     public float HomeMark, FoodMark;
+    /// <summary>What <see cref="FoodMark"/> was at the food: how good the find is.</summary>
+    public float FoundMark;
     /// <summary>The food it is going to or cutting; 0 for none. Others see that it is spoken for.</summary>
     public long Target;
     /// <summary>Since when.</summary>
@@ -53,6 +55,8 @@ public struct Ant
     public long BusyUntil;
     /// <summary>It has been to the end of a trail for nothing, or after food it couldn't get to, and leaves both alone until then.</summary>
     public long IgnoresUntil;
+    /// <summary>On this trip it looks for something new and leaves trails to others.</summary>
+    public bool Scouts;
     /// <summary>Where it was last in the nest: it keeps track of which way that is, wherever it walks.</summary>
     public float HomeX, HomeY;
     /// <summary>The strongest the scent it follows has been, and when: without progress for a while it tries something else.</summary>

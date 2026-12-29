@@ -12,6 +12,8 @@ public enum AntAct { None, Claim, Cut, Store }
 public static class RuleAnts
 {
     const int Second = ColonyClock.TicksPerSecond;
+    /// <summary>The chance per decision that the most eager ant sets out: to scout, and at the strongest call for help.</summary>
+    const float ScoutsOut = 0.0003f, Recruits = 0.008f;
 
     public static AntAct Decide(ref Ant a, in Senses s, long tick) => a.Caste switch
     {
@@ -33,6 +35,7 @@ public static class RuleAnts
             // to a pile of the same, or sooner or later it starts one
             if (!s.AtHome || (!s.PileNear && a.Rng.NextFloat() > 0.01f)) return AntAct.None;
             // unloaded and straight back out, if it knows that there is more
+            a.Scouts = false;
             Start(ref a, a.FoodMark > 0 ? Behaviour.FollowTrail : Behaviour.Rest, tick);
             return AntAct.Store;
         }
@@ -60,13 +63,14 @@ public static class RuleAnts
                 {
                     GoHome(ref a, s, 0.7f, tick);
                     // no nest to be found: better off looking for food
-                    if (tick - a.BehaviourTick > 180 * Second) Start(ref a, Behaviour.Forage, tick);
+                    if (home.Level < 0.005f && tick - a.BehaviourTick > 180 * Second) Start(ref a, Behaviour.Forage, tick);
                     return AntAct.None;
                 }
                 Settle(ref a, tick);
-                // a little by itself, much more when a loaded nestmate has just come in
-                float urge = 0.002f + 0.05f * s.Scents[(int)FieldId.Recruitment].Level;
-                if (a.Rng.NextFloat() < urge * (0.1f + 0.9f * a.Eagerness * a.Eagerness)) Start(ref a, Behaviour.Forage, tick);
+                // seldom by itself, and then as a scout; or because a loaded nestmate has just come in, to follow its trail
+                float eager = 0.1f + 0.9f * a.Eagerness * a.Eagerness, luck = a.Rng.NextFloat() / eager;
+                float recruited = Recruits * s.Scents[(int)FieldId.Recruitment].Level;
+                if (luck < ScoutsOut + recruited) { Start(ref a, Behaviour.Forage, tick); a.Scouts = luck < ScoutsOut; }
                 return AntAct.None;
 
             case Behaviour.FollowTrail:
@@ -83,7 +87,7 @@ public static class RuleAnts
         }
 
         // foraging (or exploring, which a worker does not do by itself)
-        if (trusts && trail.Level > 0.05f + 0.4f * (1 - a.Eagerness)) { Start(ref a, Behaviour.FollowTrail, tick); return AntAct.None; }
+        if (trusts && !a.Scouts && trail.Level > 0.05f + 0.4f * (1 - a.Eagerness)) { Start(ref a, Behaviour.FollowTrail, tick); return AntAct.None; }
         // where a trail led to nothing it looks about for a bit and then goes home, rather than add to a crowd out there
         bool searched = !trusts && !s.Underground && a.IgnoresUntil - tick < (90 - 20) * Second;
         if (searched || tick - a.BehaviourTick > (120 + 240 * a.Eagerness) * Second) { Start(ref a, Behaviour.Rest, tick); return AntAct.None; }

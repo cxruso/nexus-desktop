@@ -142,14 +142,15 @@ public sealed class ColonySim
                 if (f.Loads > 1) _food[at] = f with { Loads = f.Loads - 1 }; else _food.RemoveAt(at);
                 a.Carries = f.Kind == FoodKind.Sugar ? Load.Sugar : Load.Protein;
                 // the more is left, the stronger the trail; for the last piece there is none
-                a.FoodMark = f.Loads > 1 ? FullMark * Math.Clamp(f.Loads / 20f, 0.2f, 1) : 0;
+                a.FoodMark = a.FoundMark = f.Loads > 1 ? FullMark * Math.Clamp(f.Loads / 40f, 0.1f, 1) : 0;
                 a.Target = 0; a.BusyUntil = 0;
             }
         }
         else if (act == AntAct.Store && a.Carries != Load.None && Store(a))
         {
             a.Carries = Load.None;
-            if (a.FoodMark > 0) e.TopUp(FieldId.Recruitment, a.X, a.Y, 20);
+            // the call for help is as strong as the find was big: what it still knows of that is where its mark started
+            if (a.FoodMark > 0) e.TopUp(FieldId.Recruitment, a.X, a.Y, 4 * a.FoundMark / FullMark);
             a.FoodMark = 0;
         }
 

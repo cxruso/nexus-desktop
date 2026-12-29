@@ -111,13 +111,20 @@ public struct Senses
         {
             int bit = BitOperations.TrailingZeroCount(left), dx = (bit & 7) - 3, dy = (bit >> 3) - 3;
             float there = field[middle + dy * width + dx];
-            if (there * Ahead <= bestScore) continue;
-            float score = dx * hx + dy * hy > 0.7f * MathF.Sqrt(dx * dx + dy * dy) ? there * Ahead : there;
+            if (there * (1 + Ahead) <= bestScore) continue;
+            var (ux, uy) = Directions[bit];
+            float score = there * (1 + Ahead * (ux * hx + uy * hy));
             if (score > bestScore) { bestScore = score; best = there; toX = dx; toY = dy; }
         }
         float slope = best > here ? (best - here) / best : 0;
         return new(best / (best + HalfScent), slope, slope > 0 ? MathF.Atan2(y + toY + 0.5f - a.Y, x + toX + 0.5f - a.X) : 0);
     }
 
-    const float Ahead = 1.02f;
+    const float Ahead = 0.02f;
+    /// <summary>For every bit of <see cref="Enclosure.Reachable"/> the direction it is in, as a vector of length 1.</summary>
+    static readonly (float X, float Y)[] Directions = Enumerable.Range(0, 64).Select(bit =>
+    {
+        float dx = (bit & 7) - 3, dy = (bit >> 3) - 3, far = MathF.Max(1, MathF.Sqrt(dx * dx + dy * dy));
+        return (dx / far, dy / far);
+    }).ToArray();
 }
