@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A window into the colony for development: runs it without the room and shows it on a local web page. Not shipped with the room. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>NexusDesktop.Colony.Viewer</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NexusDesktop.Colony\NexusDesktop.Colony.csproj" />
+    <EmbeddedResource Include="viewer.html" LogicalName="viewer.html" />
+  </ItemGroup>
+</Project>
