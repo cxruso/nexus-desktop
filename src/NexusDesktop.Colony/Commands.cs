@@ -11,7 +11,10 @@ public sealed record AddEnclosure(int Width, int Height, Climate Climate) : Colo
 
 public sealed record SetClimate(int Enclosure, Climate Climate) : ColonyCommand;
 
-/// <summary>Fills a rectangle of cells. Cells with an ant or food in them stay open; the glass border never changes.</summary>
+/// <summary>
+/// Fills a rectangle of cells. Open makes soil and stone dug and leaves air alone; Dug gives air a back wall too.
+/// Cells with an ant or food in them stay open; the glass border never changes.
+/// </summary>
 public sealed record SetMaterial(int Enclosure, int X, int Y, int Width, int Height, Material Material) : ColonyCommand;
 
 public sealed record AddFood(int Enclosure, float X, float Y, FoodKind Kind, int Loads) : ColonyCommand;

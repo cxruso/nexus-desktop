@@ -1,7 +1,16 @@
 namespace NexusDesktop.Colony.World;
 
 /// <summary>What a cell is made of. The numbers are in saved colonies: only ever add at the end.</summary>
-public enum Material : byte { Open = 0, Soil = 1, Stone = 2, Glass = 3 }
+public enum Material : byte
+{
+    /// <summary>Air. Ants only get about in it along something solid, see <see cref="Enclosure.CanStand(float, float)"/>.</summary>
+    Open = 0,
+    Soil = 1,
+    Stone = 2,
+    Glass = 3,
+    /// <summary>Open where there was soil or stone: a tunnel or chamber. What is left behind it is a wall to walk on.</summary>
+    Dug = 4,
+}
 
 /// <summary>The values every cell holds. The numbers are in saved colonies: only ever add at the end.</summary>
 public enum FieldId

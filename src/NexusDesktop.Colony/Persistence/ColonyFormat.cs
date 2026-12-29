@@ -9,11 +9,12 @@ namespace NexusDesktop.Colony.Persistence;
 /// <summary>
 /// A saved colony as bytes: "NXCL", the version, the checksum of the contents, then the contents, compressed.
 /// Reading never trusts the file: anything damaged or impossible is an <see cref="InvalidDataException"/>.
+/// Version 1 was only ever used while this was first written, so it is not read any more.
 /// When the contents change, raise <see cref="Version"/> and keep reading the older ones.
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 1;
+    public const int Version = 2;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
     public static void Write(ColonySim sim, Stream to)
@@ -74,6 +75,7 @@ public static class ColonyFormat
         {
             w.Write(a.Id); w.Write((byte)a.Caste); w.Write(a.Enclosure);
             w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.Speed); w.Write(a.BornTick);
+            w.Write((byte)a.Behaviour); w.Write(a.BehaviourTick); w.Write(a.WantHeading); w.Write(a.WantSpeed);
             var (state, increment) = a.Rng.State;
             w.Write(state); w.Write(increment);
         }
@@ -127,9 +129,11 @@ public static class ColonyFormat
         {
             a.Id = r.ReadInt64(); a.Caste = (Caste)r.ReadByte(); a.Enclosure = r.ReadInt32();
             a.X = r.ReadSingle(); a.Y = r.ReadSingle(); a.Heading = r.ReadSingle(); a.Speed = r.ReadSingle(); a.BornTick = r.ReadInt64();
+            a.Behaviour = (Behaviour)r.ReadByte(); a.BehaviourTick = r.ReadInt64(); a.WantHeading = r.ReadSingle(); a.WantSpeed = r.ReadSingle();
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
-                && a.BornTick >= 0 && a.BornTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
+                && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
+                && a.BornTick >= 0 && a.BornTick <= tick && a.BehaviourTick >= 0 && a.BehaviourTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
             last = a.Id;
         }
 

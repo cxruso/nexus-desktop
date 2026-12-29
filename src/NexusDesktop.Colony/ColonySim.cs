@@ -80,17 +80,40 @@ public sealed class ColonySim
         var ants = CollectionsMarshal.AsSpan(_ants);
         // decide first, all from the same moment; then act
         foreach (ref var a in ants)
-            if (ColonyClock.Decides(a.Id, Tick)) Wander.Decide(ref a);
+        {
+            if (!ColonyClock.Decides(a.Id, Tick)) continue;
+            var senses = Senses.Of(a, FindEnclosure(a.Enclosure)!, _near);
+            Stroll.Decide(ref a, senses, Tick);
+        }
         foreach (ref var a in ants)
         {
             var e = FindEnclosure(a.Enclosure)!;
-            Wander.Move(ref a, e);
-            if (ColonyClock.Decides(a.Id, Tick)) Wander.Mark(a, e);
+            Motor.Act(ref a, e);
+            if (ColonyClock.Decides(a.Id, Tick)) Stroll.Mark(a, e);
         }
+
+        DropFood();
 
         Tick++;
         if (Tick % ColonyClock.ScentEvery == 0) foreach (var e in _enclosures) e.StepFields(climate: false);
         if (Tick % ColonyClock.ClimateEvery == 0) foreach (var e in _enclosures) e.StepFields(climate: true);
+    }
+
+    /// <summary>What an ant notices where it is. The other ants are as they were at the start of the last tick.</summary>
+    public Senses? SensesOf(long antId)
+    {
+        foreach (ref readonly var a in Ants) if (a.Id == antId) return Senses.Of(a, FindEnclosure(a.Enclosure)!, _near);
+        return null;
+    }
+
+    /// <summary>Food with nothing under it falls, one cell a tick.</summary>
+    void DropFood()
+    {
+        for (int i = 0; i < _food.Count; i++)
+        {
+            var f = _food[i];
+            if (FindEnclosure(f.Enclosure)!.IsOpen(f.X, f.Y + 1)) _food[i] = f with { Y = f.Y + 1 };
+        }
     }
 
     public void Run(long ticks) { for (long i = 0; i < ticks; i++) Step(); }
@@ -132,7 +155,7 @@ public sealed class ColonySim
 
             case SetMaterial c:
                 if (FindEnclosure(c.Enclosure) is not { } dug) return NoEnclosure(c.Enclosure);
-                if (c.Material is not (Material.Open or Material.Soil or Material.Stone)) return "only open, soil or stone can be placed";
+                if (c.Material is Material.Glass || !Enum.IsDefined(c.Material)) return "glass and unknown materials can't be placed";
                 if (c.Width <= 0 || c.Height <= 0) return "an empty rectangle";
                 Fill(dug, c);
                 return null;
@@ -155,7 +178,8 @@ public sealed class ColonySim
                 {
                     var a = new Ant { Id = NextAntId++, Caste = c.Caste, Enclosure = c.Enclosure, X = c.X, Y = c.Y, BornTick = Tick };
                     a.Rng = Rng.For(Seed, a.Id);
-                    a.Heading = a.Rng.Range(0, MathF.Tau);
+                    a.Heading = a.WantHeading = a.Rng.Range(0, MathF.Tau);
+                    a.BehaviourTick = Tick;
                     _ants.Add(a);
                 }
                 return null;
@@ -169,7 +193,7 @@ public sealed class ColonySim
     void Fill(Enclosure e, SetMaterial c)
     {
         var occupied = new HashSet<(int, int)>();
-        if (c.Material != Material.Open)
+        if (c.Material is not (Material.Open or Material.Dug))
         {
             foreach (ref readonly var a in Ants) if (a.Enclosure == e.Id) occupied.Add(((int)a.X, (int)a.Y));
             foreach (var f in _food) if (f.Enclosure == e.Id) occupied.Add(((int)f.X, (int)f.Y));

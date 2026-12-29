@@ -13,6 +13,9 @@ public sealed class Enclosure
     readonly bool[] _inUse;         // false: the field is 0 everywhere and is skipped
     readonly float[] _open;         // 1 where ants and scents can be
     readonly float[] _conducts;     // 1 where heat and damp can be (everything but glass)
+    readonly bool[] _standing;      // where an ant finds a foothold
+    readonly float[] _daylight;     // the share of the enclosure's light that gets there, 0..1
+    bool _daylightOld = true;
     float[] _next;
 
     public int Id { get; }
@@ -27,10 +30,12 @@ public sealed class Enclosure
         int n = width * height;
         _materials = new Material[n];
         _open = new float[n]; _conducts = new float[n]; _next = new float[n];
+        _standing = new bool[n]; _daylight = new float[n];
         _fields = new float[FieldRule.Count][];
         _inUse = new bool[FieldRule.Count];
         for (int f = 0; f < _fields.Length; f++) _fields[f] = new float[n];
         for (int i = 0; i < n; i++) SetCell(i, IsBorder(i % width, i / width) ? Material.Glass : Material.Open);
+        FindFootholds(0, 0, width, height);
         Fill(FieldId.Temperature, climate.Temperature);
         Fill(FieldId.Humidity, climate.Humidity);
     }
@@ -44,7 +49,33 @@ public sealed class Enclosure
     bool IsBorder(int x, int y) => x == 0 || y == 0 || x == Width - 1 || y == Height - 1;
 
     public Material MaterialAt(int x, int y) => Contains(x, y) ? _materials[y * Width + x] : Material.Glass;
-    public bool IsOpen(float x, float y) => MaterialAt((int)MathF.Floor(x), (int)MathF.Floor(y)) == Material.Open;
+    public bool IsOpen(float x, float y) => MaterialAt((int)MathF.Floor(x), (int)MathF.Floor(y)) is Material.Open or Material.Dug;
+    static bool IsPassable(Material m) => m is Material.Open or Material.Dug;
+
+    /// <summary>
+    /// Whether an ant can hold on here: in anything dug, next to soil or stone (also diagonally), or on the glass floor.
+    /// The glass walls are too smooth to climb. Anywhere else in the open it falls.
+    /// </summary>
+    public bool CanStand(float x, float y)
+    {
+        int cx = (int)MathF.Floor(x), cy = (int)MathF.Floor(y);
+        return Contains(cx, cy) && _standing[cy * Width + cx];
+    }
+
+    /// <summary>0 (dark) to 1. Full in the open, and halved every <see cref="LightHalves"/> cells into a tunnel.</summary>
+    public float LightAt(float x, float y)
+    {
+        int cx = (int)MathF.Floor(x), cy = (int)MathF.Floor(y);
+        return Contains(cx, cy) ? Daylight[cy * Width + cx] * Climate.Light : 0;
+    }
+
+    public const float LightHalves = 6;
+
+    /// <summary>The share of the enclosure's light in every cell. Worked out again only after something was dug or filled.</summary>
+    public ReadOnlySpan<float> Daylight { get { if (_daylightOld) FindDaylight(); return _daylight; } }
+
+    /// <summary>False when the field is 0 everywhere.</summary>
+    public bool HasAny(FieldId id) => _inUse[(int)id];
 
     /// <summary>The field's value in the cell at this position; 0 outside.</summary>
     public float Read(FieldId id, float x, float y)
@@ -62,13 +93,16 @@ public sealed class Enclosure
         _inUse[(int)id] = true;
     }
 
-    /// <summary>Changes one cell. The glass border stays, and glass cannot be placed. Scents in a cell that is filled are gone.</summary>
+    /// <summary>Changes one cell; opening a solid one makes it dug. The glass border stays, and glass cannot be placed. Scents in a cell that is filled are gone.</summary>
     internal bool SetMaterial(int x, int y, Material m)
     {
         if (!Contains(x, y) || IsBorder(x, y) || m == Material.Glass) return false;
         int i = y * Width + x;
+        if (m == Material.Open && _materials[i] != Material.Open) m = Material.Dug;     // what was solid leaves its back wall
+        if (m == _materials[i]) return true;
         SetCell(i, m);
-        if (m != Material.Open)
+        FindFootholds(x - 1, y - 1, 3, 3);
+        if (!IsPassable(m))
             for (int f = 0; f < _fields.Length; f++) if (!FieldRule.Of((FieldId)f).Climate) _fields[f][i] = 0;
         return true;
     }
@@ -93,8 +127,43 @@ public sealed class Enclosure
     void SetCell(int i, Material m)
     {
         _materials[i] = m;
-        _open[i] = m == Material.Open ? 1 : 0;
+        _open[i] = IsPassable(m) ? 1 : 0;
         _conducts[i] = m == Material.Glass ? 0 : 1;
+        _daylightOld = true;
+    }
+
+    void FindFootholds(int left, int top, int width, int height)
+    {
+        for (int y = Math.Max(1, top); y < Math.Min(Height - 1, top + height); y++)
+            for (int x = Math.Max(1, left); x < Math.Min(Width - 1, left + width); x++)
+            {
+                int i = y * Width + x;
+                bool holds = _materials[i] == Material.Dug || (_materials[i] == Material.Open && _materials[i + Width] == Material.Glass);
+                if (_materials[i] == Material.Open)
+                    for (int dy = -1; dy <= 1 && !holds; dy++)
+                        for (int dx = -1; dx <= 1; dx++) holds |= _materials[i + dy * Width + dx] is Material.Soil or Material.Stone;
+                _standing[i] = holds;
+            }
+    }
+
+    void FindDaylight()
+    {
+        _daylightOld = false;
+        var steps = new int[_materials.Length];
+        var queue = new Queue<int>();
+        for (int i = 0; i < steps.Length; i++)
+        {
+            steps[i] = _materials[i] == Material.Open ? 0 : -1;
+            if (steps[i] == 0) queue.Enqueue(i);
+        }
+        ReadOnlySpan<int> sides = [-1, 1, -Width, Width];
+        while (queue.TryDequeue(out var i))
+            foreach (int side in sides)
+            {
+                int n = i + side;                                               // never outside: the border is glass
+                if (steps[n] < 0 && _materials[n] == Material.Dug) { steps[n] = steps[i] + 1; queue.Enqueue(n); }
+            }
+        for (int i = 0; i < steps.Length; i++) _daylight[i] = steps[i] < 0 ? 0 : MathF.Pow(0.5f, steps[i] / LightHalves);
     }
 
     void Fill(FieldId id, float value)
@@ -111,9 +180,10 @@ public sealed class Enclosure
         for (int i = 0; i < _materials.Length; i++)
         {
             var m = (Material)materials[i];
-            if (m > Material.Glass || (m == Material.Glass) != IsBorder(i % Width, i / Width)) throw new InvalidDataException("an enclosure has an impossible cell");
+            if (!Enum.IsDefined(m) || (m == Material.Glass) != IsBorder(i % Width, i / Width)) throw new InvalidDataException("an enclosure has an impossible cell");
             SetCell(i, m);
         }
+        FindFootholds(0, 0, Width, Height);
     }
 
     internal Span<float> FieldForLoading(FieldId id) { _inUse[(int)id] = true; return _fields[(int)id]; }

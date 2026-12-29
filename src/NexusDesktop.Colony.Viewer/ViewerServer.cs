@@ -78,8 +78,7 @@ sealed class ViewerServer : IDisposable
                 if (url.AbsolutePath != "/frame") return Text(404, "nothing here");
                 int.TryParse(r.QueryString["enclosure"], out var enclosure);
                 long.TryParse(r.QueryString["ant"], out var ant);
-                FieldId? field = Enum.TryParse<FieldId>(r.QueryString["field"], out var f) && Enum.IsDefined(f) ? f : null;
-                var frame = await _runner.Ask(s => Frame.Take(s, _runner, enclosure, field, ant));
+                var frame = await _runner.Ask(s => Frame.Take(s, _runner, enclosure, r.QueryString["field"], ant));
                 return frame == null ? Text(204, "") : (200, "application/octet-stream", frame);
             }
             if (r.HttpMethod != "POST") return Text(405, "GET or POST");

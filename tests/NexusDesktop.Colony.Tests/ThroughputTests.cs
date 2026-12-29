@@ -18,6 +18,7 @@ public class ThroughputTests(ITestOutputHelper output)
         {
             var s = new ColonySim(1);
             s.Enqueue(new AddEnclosure(w, h, Climate.Default));
+            s.Enqueue(new SetMaterial(1, 1, 1, w, h, Material.Dug));      // ants all over it
             s.Enqueue(new AddAnts(1, w / 2f, h / 2f, Caste.Worker, ants));
             s.Run(2_000);                                                 // compiled and spread out
             long ticks = 0;

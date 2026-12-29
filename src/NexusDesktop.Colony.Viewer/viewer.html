@@ -26,6 +26,7 @@
   label { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0; color:var(--quiet); }
   label input, label select { width:120px; }
   table { width:100%; border-collapse:collapse; } td { padding:2px 0; } td:first-child { color:var(--quiet); } td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  td.part { text-align:left !important; padding-top:12px; color:var(--text) !important; font-weight:600; }
   .quiet { color:var(--quiet); margin:4px 0; }
   .ramp { height:9px; border-radius:3px; margin-top:6px; } .ends { display:flex; justify-content:space-between; color:var(--quiet); font-size:12px; font-variant-numeric:tabular-nums; }
   #lost { position:absolute; inset:auto 0 0 0; padding:8px 12px; background:#7c2c22; } #note { color:var(--accent); white-space:pre-line; }
@@ -62,9 +63,10 @@
 const $ = id => document.getElementById(id);
 const canvas = $('view'), g = canvas.getContext('2d'), cellsCanvas = document.createElement('canvas');
 const TOOLS = { look:'Look', dig:'Dig', soil:'Soil', stone:'Stone', sugar:'Sugar', protein:'Protein', ants:'10 workers' };
-const FIELDS = { '':'none', Home:'Home scent', FoodTrail:'Food trail', Alarm:'Alarm', Recruitment:'Recruitment', Digging:'Digging', BroodQueen:'Brood and queen', Waste:'Waste', Temperature:'Temperature', Humidity:'Humidity' };
-const CLIMATE = new Set(['Temperature', 'Humidity']);
-const MATERIAL = [[34,38,42],[112,82,56],[128,132,136],[70,92,104]];     // open, soil, stone, glass
+const FIELDS = { '':'none', Home:'Home scent', FoodTrail:'Food trail', Alarm:'Alarm', Recruitment:'Recruitment', Digging:'Digging', BroodQueen:'Brood and queen', Waste:'Waste', Temperature:'Temperature', Humidity:'Humidity', Light:'Light' };
+const CLIMATE = new Set(['Temperature', 'Humidity']), SENSED = ['FoodTrail', 'Home', 'Alarm', 'Recruitment', 'Digging', 'BroodQueen', 'Waste'];
+const MATERIAL = [[30,36,42],[122,90,62],[128,132,136],[70,92,104],[58,44,33]];     // open, soil, stone, glass, dug
+const passable = m => m === 0 || m === 4;
 const CASTE = [['Worker','#f2ede4',1],['Major','#ffb454',1.4],['Soldier','#ff6b57',1.4],['Queen','#c79bff',2.2]];
 let tool = 'look', speed = 1, paused = false, selected = 0, frame = null, view = null, noteUntil = 0, enclosure = 0, climateOf = -1;
 
@@ -108,6 +110,7 @@ addEventListener('keydown', e => {
 function color(name, v, m) {      // v 0..1
   if (name === 'Temperature') return [40 + 215 * v, 90 + 60 * (1 - Math.abs(2 * v - 1)), 220 - 180 * v];
   if (name === 'Humidity') return [150 - 120 * v, 110 + 60 * v, 70 + 160 * v];
+  if (name === 'Light') return [m[0] * .35 + 215 * v, m[1] * .35 + 205 * v, m[2] * .35 + 165 * v];
   const s = Math.sqrt(v);         // faint scents stay visible
   return [m[0] + (232 - m[0]) * s, m[1] + (161 - m[1]) * s, m[2] + (58 - m[2]) * s];
 }
@@ -119,9 +122,9 @@ function paintCells(f) {
   for (let i = 0, o = 0; i < w * h; i++, o += 4) {
     const m = MATERIAL[f.materials[i]];
     let p = m;
-    if (field && f.materials[i] !== 3 && (climate || (!flat && f.materials[i] === 0))) {
+    if (field && f.materials[i] !== 3 && (climate || (!flat && passable(f.materials[i])))) {
       p = color(field, flat ? .5 : f.values[i] / 255, m);
-      if (f.materials[i] !== 0) p = p.map((x, k) => x * .6 + m[k] * .4);      // so the soil still shows
+      if (!passable(f.materials[i])) p = p.map((x, k) => x * .6 + m[k] * .4);      // so the soil still shows
     }
     out[o] = p[0]; out[o+1] = p[1]; out[o+2] = p[2]; out[o+3] = 255;
   }
@@ -188,10 +191,16 @@ function showInfo(i) {
   const a = i.selected;
   if (!a) { $('ant').innerHTML = '<p class="quiet">None selected.</p>'; return; }
   const rows = [['Id', a.id], ['Caste', a.caste], ['Age', clock(a.ageSeconds)], ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
-    ['Heading', Math.round(a.heading * 180 / Math.PI) + '°'], ['Speed', a.speed.toFixed(1) + ' cells/s'], ['Ants within 5 cells', a.near],
-    ...Object.entries(a.here).map(([k, v]) => [FIELDS[k] ?? k, number(v)])];
+    ['Heading', Math.round(a.heading * 180 / Math.PI) + '°'], ['Speed', a.speed.toFixed(1) + ' cells/s'],
+    ['Doing', a.falling ? 'Falling' : `${a.behaviour}, ${Math.floor(a.behaviourSeconds)} s`],
+    ['Senses, 0 to 1'],
+    ['Crowding', `${number(a.crowding)} (${a.antsNear} near)`], ['Temperature', number(a.temperature)], ['Humidity', number(a.humidity)], ['Light', number(a.light)],
+    ['Underground', a.underground ? 'yes' : 'no'], ['Soil in reach', a.soilNear ? 'yes' : 'no'],
+    ...SENSED.map(k => [FIELDS[k], a.scents[k].level ? `${number(a.scents[k].level)}, slope ${number(a.scents[k].slope)}` : '0'])];
   const table = document.createElement('table');
-  for (const [k, v] of rows) { const r = table.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
+  for (const [k, v] of rows) {
+    if (v === undefined) { const c = table.insertRow().insertCell(); c.colSpan = 2; c.textContent = k; c.className = 'part'; continue; }
+    const r = table.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
   $('ant').replaceChildren(table);
 }
 async function next() {
