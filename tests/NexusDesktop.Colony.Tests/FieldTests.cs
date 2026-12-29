@@ -68,10 +68,32 @@ public class FieldTests
         }
     }
 
+    /// <summary>Dug all over: scents cling to what ants can walk on.</summary>
+    static Enclosure Room(int size)
+    {
+        var e = new Enclosure(1, size, size, Climate.Default);
+        for (int y = 1; y < size - 1; y++) for (int x = 1; x < size - 1; x++) e.SetMaterial(x, y, Material.Dug);
+        return e;
+    }
+
+    [Fact]
+    public void Scent_stays_on_the_ground_and_a_mark_does_not_add_up()
+    {
+        var e = new Enclosure(1, 32, 32, Climate.Default);
+        for (int x = 1; x < 31; x++) e.SetMaterial(x, 20, Material.Soil);
+        e.Deposit(FieldId.Home, 16.5f, 5.5f, 10);                         // in mid-air: nothing to mark
+        Assert.False(e.HasAny(FieldId.Home));
+        for (int i = 0; i < 5; i++) e.TopUp(FieldId.Home, 16.5f, 19.5f, 10);
+        Assert.Equal(10, e.Read(FieldId.Home, 16.5f, 19.5f));
+        for (int i = 0; i < 50; i++) e.StepFields(climate: false);
+        Assert.Equal(0, e.Read(FieldId.Home, 16.5f, 17.5f));
+        Assert.True(e.Read(FieldId.Home, 19.5f, 19.5f) > 0);
+    }
+
     [Fact]
     public void A_scent_halves_in_its_half_life_and_in_the_end_is_gone()
     {
-        var e = new Enclosure(1, 32, 32, Climate.Default);
+        var e = Room(32);
         e.Deposit(FieldId.Alarm, 16.5f, 16.5f, 100);
         double Left() { double s = 0; foreach (var v in e.Field(FieldId.Alarm)) s += v; return s; }
         void Seconds(int s) { for (int i = 0; i < s * ColonyClock.TicksPerSecond / ColonyClock.ScentEvery; i++) e.StepFields(climate: false); }
@@ -110,7 +132,7 @@ public class FieldTests
     [Fact]
     public void Filling_a_cell_removes_its_scent_and_the_glass_never_changes()
     {
-        var e = new Enclosure(1, 16, 16, Climate.Default);
+        var e = Room(16);
         e.Deposit(FieldId.Home, 5.5f, 5.5f, 3);
         Assert.Equal(3, e.Read(FieldId.Home, 5.1f, 5.9f));
         Assert.True(e.SetMaterial(5, 5, Material.Soil));

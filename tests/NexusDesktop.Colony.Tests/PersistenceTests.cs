@@ -55,7 +55,10 @@ public class PersistenceTests
         {
             var bad = (byte[])good.Clone();
             bad[i] ^= 0x10;
-            Assert.Throws<InvalidDataException>(() => Read(bad));
+            // compressed data has a few bits that mean nothing: then it is still exactly the same colony
+            ColonySim? read = null;
+            try { read = Read(bad); } catch (InvalidDataException) { }
+            if (read != null) Assert.Equal(Scene.Print(s), Scene.Print(read));
         }
         var newer = (byte[])good.Clone();
         newer[4] = 99;

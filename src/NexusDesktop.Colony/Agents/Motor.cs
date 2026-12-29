@@ -31,13 +31,13 @@ public static class Motor
     }
 
     /// <summary>
-    /// Towards where a scent is stronger, or away from it. <paramref name="keenness"/> 0..1 is how closely: the rest is
+    /// Towards where a scent is stronger, or roughly away from it. <paramref name="keenness"/> 0..1 is how closely: the rest is
     /// exploring. Where there is no slope to follow it only explores.
     /// </summary>
     public static void Follow(ref Ant a, in Scent scent, float keenness, bool away = false)
     {
         Explore(ref a);
-        if (scent.Slope <= 0) return;
+        if (scent.Slope <= 0) return;                                     // at the top: away means anywhere
         float to = away ? scent.Uphill + MathF.PI : scent.Uphill;
         a.WantHeading = Wrap(a.WantHeading + Math.Clamp(keenness, 0, 1) * Between(a.WantHeading, to));
     }
@@ -64,8 +64,8 @@ public static class Motor
         if (a.WantSpeed <= 0) { a.Speed = 0; return; }
 
         float free = FreeWay(a, e);
-        // an explorer takes the new direction for its own, or it would press on along the wall for ever
-        if (a.Behaviour == Behaviour.Explore) a.WantHeading = free;
+        // unless it is going to a certain spot it takes the new direction for its own, or it would press on along the wall for ever
+        if (a.Target == 0) a.WantHeading = free;
         float turn = Between(a.Heading, free);
         a.Heading = Wrap(a.Heading + Math.Clamp(turn, -Turn, Turn));
         a.Speed = a.WantSpeed * Math.Max(0.15f, MathF.Cos(turn));         // slower in a sharp turn

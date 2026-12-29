@@ -25,7 +25,7 @@ public class ThroughputTests(ITestOutputHelper output)
             var time = Stopwatch.StartNew();
             while (time.ElapsedMilliseconds < 2_000)
             {
-                for (var f = FieldId.FoodTrail; f <= FieldId.Waste; f++) s.Enclosures[0].Deposit(f, w / 2f, h / 2f, 1);
+                for (var f = FieldId.FoodTrail; f <= FieldId.Waste; f++) s.Enclosures[0].TopUp(f, w / 2f, h / 2f, 100);
                 s.Run(200); ticks += 200;
             }
             output.WriteLine($"{"",31}{ants,6}{w * h,8}{ticks * (double)ColonyClock.TickSeconds / time.Elapsed.TotalSeconds,17:N0}");

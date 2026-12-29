@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using NexusDesktop.Colony.World;
 
@@ -5,6 +6,9 @@ namespace NexusDesktop.Colony.Agents;
 
 /// <summary>A scent as an ant notices it: how strong, how much stronger it gets nearby (both 0..1), and which way that is (radians).</summary>
 public readonly record struct Scent(float Level, float Slope, float Uphill);
+
+/// <summary>Food an ant smells: how far (cells) and which way. Id 0: none.</summary>
+public readonly record struct FoodSense(long Id, float X, float Y, float Distance);
 
 /// <summary>One <see cref="Scent"/> per scent field, indexed by <see cref="FieldId"/>.</summary>
 [InlineArray(Count)]
@@ -35,11 +39,21 @@ public struct Senses
     public float Crowding;
     public int AntsNear;
     public bool Underground, SoilNear;
+    /// <summary>The nearest food within <see cref="FoodReach"/> that still has a place free, or that it is already going to.</summary>
+    public FoodSense Food;
+    public const float FoodReach = 8;
+    /// <summary>A pile of what it carries is close enough to add to.</summary>
+    public bool PileNear;
+    public const float PileReach = 4;
 
-    public static Senses Of(in Ant a, Enclosure e, SpatialHash ants)
+    /// <summary>In the nest, where the queen is smelled.</summary>
+    public readonly bool AtHome => Underground && Scents[(int)FieldId.BroodQueen].Level > 0.1f;
+
+    public static Senses Of(in Ant a, Enclosure e, SpatialHash ants, IReadOnlyList<FoodItem>? food = null, IReadOnlyDictionary<long, int>? claims = null)
     {
         var s = new Senses();
-        for (int f = 0; f < Scents.Count; f++) s.Scents[f] = Smell(e, (FieldId)f, a.X, a.Y);
+        ulong reach = e.Reachable((int)a.X, (int)a.Y);
+        for (int f = 0; f < Scents.Count; f++) s.Scents[f] = Smell(e, (FieldId)f, a, reach);
         s.Temperature = Math.Clamp((e.Read(FieldId.Temperature, a.X, a.Y) - 10) / 30, 0, 1);
         s.Humidity = Math.Clamp(e.Read(FieldId.Humidity, a.X, a.Y), 0, 1);
         s.Light = e.LightAt(a.X, a.Y);
@@ -52,17 +66,48 @@ public struct Senses
         s.Underground = e.MaterialAt(x, y) == Material.Dug;
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) s.SoilNear |= e.MaterialAt(x + dx, y + dy) == Material.Soil;
+        if (food != null)
+            foreach (var f in food)
+            {
+                if (f.Enclosure != a.Enclosure) continue;
+                float fx = f.X - a.X, fy = f.Y - a.Y, far = MathF.Sqrt(fx * fx + fy * fy);
+                if (f.Stored)
+                {
+                    s.PileNear |= far <= PileReach && a.Carries == (f.Kind == FoodKind.Sugar ? Load.Sugar : Load.Protein);
+                    continue;
+                }
+                if (far > FoodReach) continue;
+                if (f.Id == a.Target) { s.Food = new(f.Id, f.X, f.Y, far); break; }     // it sticks to its choice
+                if (s.Food.Id != 0 && far >= s.Food.Distance) continue;
+                if (claims != null && claims.GetValueOrDefault(f.Id) >= Math.Min(f.Loads, FoodItem.Places)) continue;
+                s.Food = new(f.Id, f.X, f.Y, far);
+            }
         return s;
     }
 
-    static Scent Smell(Enclosure e, FieldId id, float x, float y)
+    /// <summary>
+    /// Which of the cells in reach smells strongest. Those ahead count a touch more, so that on a trail that is almost level an
+    /// ant keeps its direction. Cells it can't stand in are never among them: a wall smells of nothing, which must not be
+    /// taken for "less that way".
+    /// </summary>
+    static Scent Smell(Enclosure e, FieldId id, in Ant a, ulong reach)
     {
         if (!e.HasAny(id)) return default;
-        float here = e.Read(id, x, y);
-        // a wall smells of nothing, which must not be taken for "less that way"
-        float At(float ax, float ay) => e.IsOpen(ax, ay) ? e.Read(id, ax, ay) : here;
-        float dx = (At(x + 1, y) - At(x - 1, y)) / 2, dy = (At(x, y + 1) - At(x, y - 1)) / 2;
-        float slope = MathF.Sqrt(dx * dx + dy * dy);
-        return new(here / (here + HalfScent), Math.Min(1, slope / (here + HalfScent)), slope > 0 ? MathF.Atan2(dy, dx) : 0);
+        int x = (int)a.X, y = (int)a.Y, width = e.Width, middle = y * width + x;
+        var field = e.Field(id);
+        float here = field[middle], best = here, bestScore = here, hx = MathF.Cos(a.Heading), hy = MathF.Sin(a.Heading);
+        int toX = 0, toY = 0;
+        for (ulong left = reach & ~(1UL << 27); left != 0; left &= left - 1)
+        {
+            int bit = BitOperations.TrailingZeroCount(left), dx = (bit & 7) - 3, dy = (bit >> 3) - 3;
+            float there = field[middle + dy * width + dx];
+            if (there * Ahead <= bestScore) continue;
+            float score = dx * hx + dy * hy > 0.7f * MathF.Sqrt(dx * dx + dy * dy) ? there * Ahead : there;
+            if (score > bestScore) { bestScore = score; best = there; toX = dx; toY = dy; }
+        }
+        float slope = best > here ? (best - here) / best : 0;
+        return new(here / (here + HalfScent), slope, slope > 0 ? MathF.Atan2(y + toY + 0.5f - a.Y, x + toX + 0.5f - a.X) : 0);
     }
+
+    const float Ahead = 1.02f;
 }

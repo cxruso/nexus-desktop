@@ -15,7 +15,7 @@ public enum ColonyNeed
 public enum AntInput
 {
     FoodTrailLevel, FoodTrailGradient, DiggingLevel, DiggingGradient, AlarmLevel, AlarmGradient, BroodQueenLevel, BroodQueenGradient,
-    WasteLevel, WasteGradient, Temperature, Humidity, Light, Crowding, HostileScentNearby, HungryBroodNearby, UnloadSpeed,
+    WasteLevel, WasteGradient, Temperature, Humidity, Light, Crowding, FoodNearby, HostileScentNearby, HungryBroodNearby, UnloadSpeed,
 }
 
 public enum NeedStatus { Idea, Implemented, Tested }
@@ -38,8 +38,8 @@ public static class ColonyNeeds
             new FieldId[0], new[] { AntInput.HungryBroodNearby }, NeedStatus.Idea),
         new(ColonyNeed.ColonyShortOfFood, "nestmates beg, and a forager's load is taken at once", "foragers and nest workers",
             new FieldId[0], new[] { AntInput.UnloadSpeed }, NeedStatus.Idea),
-        new(ColonyNeed.FoodSourceFound, "a food trail, stronger the more is left", "anyone crossing it",
-            new[] { FieldId.FoodTrail }, new[] { AntInput.FoodTrailLevel, AntInput.FoodTrailGradient }, NeedStatus.Idea),
+        new(ColonyNeed.FoodSourceFound, "the smell of the food, and a trail, stronger the more is left", "anyone near it or crossing the trail",
+            new[] { FieldId.FoodTrail }, new[] { AntInput.FoodTrailLevel, AntInput.FoodTrailGradient, AntInput.FoodNearby }, NeedStatus.Tested),
         new(ColonyNeed.NestTooSmall, "crowding", "ants in packed chambers",
             new FieldId[0], new[] { AntInput.Crowding }, NeedStatus.Idea),
         new(ColonyNeed.DiggingUnderway, "digging scent at the tunnel face", "ants near it",
@@ -49,7 +49,7 @@ public static class ColonyNeeds
         new(ColonyNeed.BroodClimateWrong, "temperature, damp and light around the brood", "brood tenders",
             new[] { FieldId.Temperature, FieldId.Humidity }, new[] { AntInput.Temperature, AntInput.Humidity, AntInput.Light }, NeedStatus.Idea),
         new(ColonyNeed.QueenLocation, "the queen's scent", "ants nearby",
-            new[] { FieldId.BroodQueen }, new[] { AntInput.BroodQueenLevel, AntInput.BroodQueenGradient }, NeedStatus.Idea),
+            new[] { FieldId.BroodQueen }, new[] { AntInput.BroodQueenLevel, AntInput.BroodQueenGradient }, NeedStatus.Tested),
         new(ColonyNeed.WasteBuildUp, "waste smells", "ants nearby",
             new[] { FieldId.Waste }, new[] { AntInput.WasteLevel, AntInput.WasteGradient }, NeedStatus.Idea),
     };

@@ -10,6 +10,10 @@ public enum Material : byte
     Glass = 3,
     /// <summary>Open where there was soil or stone: a tunnel or chamber. What is left behind it is a wall to walk on.</summary>
     Dug = 4,
+    /// <summary>Trunks, branches, logs. Ants climb about on it, seen from the front like everything here.</summary>
+    Wood = 5,
+    /// <summary>Leaves and grass, climbed like wood.</summary>
+    Leaf = 6,
 }
 
 /// <summary>The values every cell holds. The numbers are in saved colonies: only ever add at the end.</summary>
@@ -29,16 +33,16 @@ public enum FieldId
 
 /// <summary>
 /// How a field behaves. <see cref="Spread"/> is in cells² per second; <see cref="HalfLife"/> in seconds: a scent halves
-/// in that time, a climate value closes half the gap to the enclosure's setting. Scents stay in open cells, climate
-/// also goes through soil.
+/// in that time, a climate value closes half the gap to the enclosure's setting. Scents cling to what ants walk on and
+/// spread only along it, climate also goes through air and soil.
 /// </summary>
 public readonly record struct FieldRule(float Spread, float HalfLife, bool Climate)
 {
     /// <summary>First guesses, to be tuned once ants follow scents.</summary>
     static readonly FieldRule[] Rules =
     {
-        new(0.10f, 120, false),   // FoodTrail
-        new(0.20f, 600, false),   // Home
+        new(0.10f, 45, false),    // FoodTrail: gone minutes after the food is
+        new(0.15f, 400, false),   // Home
         new(0.50f, 10, false),    // Alarm: quick to spread, quick to go
         new(0.25f, 60, false),    // Recruitment
         new(0.10f, 90, false),    // Digging

@@ -7,7 +7,7 @@ namespace NexusDesktop.Colony.Viewer;
 
 /// <summary>
 /// One picture of an enclosure for the page: the length of the JSON, the JSON (its length a multiple of 4), then per ant
-/// id, x, y, heading, caste (4 bytes each), then the cells' materials and the shown field, one byte per cell.
+/// id, x, y, heading, caste + 256 * load (4 bytes each), then the cells' materials and the shown field, one byte per cell.
 /// </summary>
 static class Frame
 {
@@ -29,11 +29,11 @@ static class Frame
 
         var info = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length,
+            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length, Stored = c.StoredLoads,
             Speed = runner.Speed, runner.Paused, Measured = runner.MeasuredSpeed, runner.Notes,
             Enclosures = c.Enclosures.Select(x => x.Id), Enclosure = e.Id, e.Width, e.Height, e.Climate, Ants = count,
             Field = light ? show : field?.ToString(), Low = low, High = high,
-            Food = c.Food.Where(x => x.Enclosure == e.Id).Select(x => new { x.Id, x.X, x.Y, Kind = x.Kind.ToString(), x.Loads }),
+            Food = c.Food.Where(x => x.Enclosure == e.Id).Select(x => new { x.Id, x.X, x.Y, Kind = x.Kind.ToString(), x.Loads, x.Stored }),
             Selected = Describe(c, selected),
         }, Json);
 
@@ -46,7 +46,7 @@ static class Frame
         foreach (ref readonly var a in c.Ants)
         {
             if (a.Enclosure != e.Id) continue;
-            w.Write((int)a.Id); w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write((int)a.Caste);
+            w.Write((int)a.Id); w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write((int)a.Caste | (int)a.Carries << 8);
         }
         w.Write(MemoryMarshal.AsBytes(e.Materials));
         w.Write(shown);
@@ -86,6 +86,7 @@ static class Frame
                 AgeSeconds = (c.Tick - a.BornTick) * (double)ColonyClock.TickSeconds,
                 Behaviour = a.Behaviour.ToString(), BehaviourSeconds = (c.Tick - a.BehaviourTick) * (double)ColonyClock.TickSeconds,
                 a.WantHeading, Falling = !e.CanStand(a.X, a.Y),
+                Carries = a.Carries.ToString(), Cutting = a.BusyUntil != 0, a.Eagerness, FoodNear = s.Food.Id != 0,
                 s.AntsNear, s.Crowding, s.Temperature, s.Humidity, s.Light, s.Underground, s.SoilNear, Scents = scents,
             };
         }

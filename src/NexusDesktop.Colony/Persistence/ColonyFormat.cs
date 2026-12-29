@@ -9,12 +9,12 @@ namespace NexusDesktop.Colony.Persistence;
 /// <summary>
 /// A saved colony as bytes: "NXCL", the version, the checksum of the contents, then the contents, compressed.
 /// Reading never trusts the file: anything damaged or impossible is an <see cref="InvalidDataException"/>.
-/// Version 1 was only ever used while this was first written, so it is not read any more.
+/// Versions 1 and 2 were only ever used while this was first written, so they are not read any more.
 /// When the contents change, raise <see cref="Version"/> and keep reading the older ones.
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 2;
+    public const int Version = 3;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
     public static void Write(ColonySim sim, Stream to)
@@ -76,6 +76,8 @@ public static class ColonyFormat
             w.Write(a.Id); w.Write((byte)a.Caste); w.Write(a.Enclosure);
             w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.Speed); w.Write(a.BornTick);
             w.Write((byte)a.Behaviour); w.Write(a.BehaviourTick); w.Write(a.WantHeading); w.Write(a.WantSpeed);
+            w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
+            w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
             var (state, increment) = a.Rng.State;
             w.Write(state); w.Write(increment);
         }
@@ -83,7 +85,7 @@ public static class ColonyFormat
         w.Write(sim.Food.Count);
         foreach (var f in sim.Food)
         {
-            w.Write(f.Id); w.Write(f.Enclosure); w.Write(f.X); w.Write(f.Y); w.Write((byte)f.Kind); w.Write(f.Loads);
+            w.Write(f.Id); w.Write(f.Enclosure); w.Write(f.X); w.Write(f.Y); w.Write((byte)f.Kind); w.Write(f.Loads); w.Write(f.Stored);
         }
         w.Flush();
         return m.ToArray();
@@ -130,9 +132,12 @@ public static class ColonyFormat
             a.Id = r.ReadInt64(); a.Caste = (Caste)r.ReadByte(); a.Enclosure = r.ReadInt32();
             a.X = r.ReadSingle(); a.Y = r.ReadSingle(); a.Heading = r.ReadSingle(); a.Speed = r.ReadSingle(); a.BornTick = r.ReadInt64();
             a.Behaviour = (Behaviour)r.ReadByte(); a.BehaviourTick = r.ReadInt64(); a.WantHeading = r.ReadSingle(); a.WantSpeed = r.ReadSingle();
+            a.Eagerness = r.ReadSingle(); a.Carries = (Load)r.ReadByte(); a.HomeMark = r.ReadSingle(); a.FoodMark = r.ReadSingle();
+            a.Target = r.ReadInt64(); a.TargetTick = r.ReadInt64(); a.BusyUntil = r.ReadInt64(); a.IgnoresUntil = r.ReadInt64();
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
+                && a.Eagerness is >= 0 and <= 1 && Enum.IsDefined(a.Carries) && a.HomeMark is >= 0 and <= 1e6f && a.FoodMark is >= 0 and <= 1e6f
                 && a.BornTick >= 0 && a.BornTick <= tick && a.BehaviourTick >= 0 && a.BehaviourTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
             last = a.Id;
         }
@@ -142,7 +147,7 @@ public static class ColonyFormat
         last = 0;
         for (int i = 0; i < pieces; i++)
         {
-            var f = new FoodItem(r.ReadInt64(), r.ReadInt32(), r.ReadSingle(), r.ReadSingle(), (FoodKind)r.ReadByte(), r.ReadInt32());
+            var f = new FoodItem(r.ReadInt64(), r.ReadInt32(), r.ReadSingle(), r.ReadSingle(), (FoodKind)r.ReadByte(), r.ReadInt32(), r.ReadBoolean());
             Check(f.Id > last && f.Id < nextFood && Enum.IsDefined(f.Kind) && f.Loads is >= 1 and <= ColonySim.MaxLoads
                 && enclosures.TryGetValue(f.Enclosure, out var box) && box.IsOpen(f.X, f.Y), "an impossible piece of food");
             last = f.Id;

@@ -37,7 +37,7 @@
   <div class="group"><button id="pause">Pause</button><button id="step" title="One tick (.)">One tick</button></div>
   <div class="group" id="speeds"></div>
   <button id="save">Save</button>
-  <div class="stats"><span>time <b id="time">–</b></span><span>tick <b id="tick">–</b></span><span>ants <b id="count">–</b></span><span>runs at <b id="measured">–</b></span></div>
+  <div class="stats"><span>time <b id="time">–</b></span><span>tick <b id="tick">–</b></span><span>ants <b id="count">–</b></span><span>stored <b id="stored">–</b></span><span>runs at <b id="measured">–</b></span></div>
 </header>
 <main><canvas id="view"></canvas><div id="lost" hidden>The viewer program has ended or can't be reached. Trying again…</div></main>
 <aside>
@@ -65,8 +65,9 @@ const canvas = $('view'), g = canvas.getContext('2d'), cellsCanvas = document.cr
 const TOOLS = { look:'Look', dig:'Dig', soil:'Soil', stone:'Stone', sugar:'Sugar', protein:'Protein', ants:'10 workers' };
 const FIELDS = { '':'none', Home:'Home scent', FoodTrail:'Food trail', Alarm:'Alarm', Recruitment:'Recruitment', Digging:'Digging', BroodQueen:'Brood and queen', Waste:'Waste', Temperature:'Temperature', Humidity:'Humidity', Light:'Light' };
 const CLIMATE = new Set(['Temperature', 'Humidity']), SENSED = ['FoodTrail', 'Home', 'Alarm', 'Recruitment', 'Digging', 'BroodQueen', 'Waste'];
-const MATERIAL = [[30,36,42],[122,90,62],[128,132,136],[70,92,104],[58,44,33]];     // open, soil, stone, glass, dug
-const passable = m => m === 0 || m === 4;
+const MATERIAL = [[30,36,42],[122,90,62],[128,132,136],[70,92,104],[58,44,33],[104,74,46],[62,104,58]];     // open, soil, stone, glass, dug, wood, leaf
+const DOING = { Explore:'Exploring', Rest:'Resting', Forage:'Foraging', FollowTrail:'Following a trail' };
+const passable = m => m === 0 || m > 3;
 const CASTE = [['Worker','#f2ede4',1],['Major','#ffb454',1.4],['Soldier','#ff6b57',1.4],['Queen','#c79bff',2.2]];
 let tool = 'look', speed = 1, paused = false, selected = 0, frame = null, view = null, noteUntil = 0, enclosure = 0, climateOf = -1;
 
@@ -88,7 +89,7 @@ for (const [s, name] of [[1,'1×'],[5,'5×'],[20,'20×'],[100,'100×'],[0,'Max']
   b.onclick = () => { speed = s; paused = false; run(); }; $('speeds').append(b);
 }
 for (const [id, name] of Object.entries(FIELDS)) $('field').add(new Option(name, id));
-$('field').value = 'Home';
+$('field').value = 'FoodTrail';
 const run = () => { pressed(); post('/run', { speed, paused }); };
 const pressed = () => {
   for (const b of $('tools').children) b.setAttribute('aria-pressed', b.dataset.tool === tool);
@@ -122,7 +123,7 @@ function paintCells(f) {
   for (let i = 0, o = 0; i < w * h; i++, o += 4) {
     const m = MATERIAL[f.materials[i]];
     let p = m;
-    if (field && f.materials[i] !== 3 && (climate || (!flat && passable(f.materials[i])))) {
+    if (field && f.materials[i] !== 3 && (climate || (!flat && passable(f.materials[i]) && (f.values[i] || field === 'Light')))) {
       p = color(field, flat ? .5 : f.values[i] / 255, m);
       if (!passable(f.materials[i])) p = p.map((x, k) => x * .6 + m[k] * .4);      // so the soil still shows
     }
@@ -157,6 +158,7 @@ function draw() {
     g.beginPath(); g.moveTo(a.x - dx * .8, a.y - dy * .8); g.lineTo(a.x + dx * .4, a.y + dy * .4); g.stroke();
     g.lineWidth = .22 * size;                                                // the head end, so you see where it goes
     g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(a.x + dx * 1.3, a.y + dy * 1.3); g.stroke();
+    if (a.load) { g.fillStyle = a.load === 1 ? '#f4d35e' : '#e0795c'; g.beginPath(); g.arc(a.x + dx * 1.1, a.y + dy * 1.1, .7, 0, 7); g.fill(); }
     if (a.id === selected) { g.strokeStyle = '#fff'; g.lineWidth = 1.5 / view.s; g.beginPath(); g.arc(a.x, a.y, 3 * size, 0, 7); g.stroke(); }
   }
 }
@@ -167,6 +169,7 @@ const number = v => v === 0 ? '0' : Math.abs(v) < .01 ? v.toExponential(1) : v.t
 function showInfo(i) {
   $('time').textContent = clock(i.seconds); $('tick').textContent = i.tick.toLocaleString('en');
   $('count').textContent = i.total === i.ants ? i.total : `${i.ants} of ${i.total}`;
+  $('stored').textContent = i.stored;
   $('measured').textContent = i.paused ? 'paused' : (i.measured < 10 ? i.measured.toFixed(1) : Math.round(i.measured).toLocaleString('en')) + '×';
   if (performance.now() > noteUntil) $('note').textContent = '';
   const last = i.notes.at(-1), n = i.notes.join('|');
@@ -192,10 +195,11 @@ function showInfo(i) {
   if (!a) { $('ant').innerHTML = '<p class="quiet">None selected.</p>'; return; }
   const rows = [['Id', a.id], ['Caste', a.caste], ['Age', clock(a.ageSeconds)], ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
     ['Heading', Math.round(a.heading * 180 / Math.PI) + '°'], ['Speed', a.speed.toFixed(1) + ' cells/s'],
-    ['Doing', a.falling ? 'Falling' : `${a.behaviour}, ${Math.floor(a.behaviourSeconds)} s`],
+    ['Doing', a.falling ? 'Falling' : a.cutting ? 'Cutting food' : `${DOING[a.behaviour] ?? a.behaviour}, ${Math.floor(a.behaviourSeconds)} s`],
+    ['Carries', a.carries === 'None' ? 'nothing' : a.carries.toLowerCase()], ['Eagerness', number(a.eagerness)],
     ['Senses, 0 to 1'],
     ['Crowding', `${number(a.crowding)} (${a.antsNear} near)`], ['Temperature', number(a.temperature)], ['Humidity', number(a.humidity)], ['Light', number(a.light)],
-    ['Underground', a.underground ? 'yes' : 'no'], ['Soil in reach', a.soilNear ? 'yes' : 'no'],
+    ['Underground', a.underground ? 'yes' : 'no'], ['Soil in reach', a.soilNear ? 'yes' : 'no'], ['Food in reach', a.foodNear ? 'yes' : 'no'],
     ...SENSED.map(k => [FIELDS[k], a.scents[k].level ? `${number(a.scents[k].level)}, slope ${number(a.scents[k].slope)}` : '0'])];
   const table = document.createElement('table');
   for (const [k, v] of rows) {
@@ -210,7 +214,7 @@ async function next() {
       const b = await r.arrayBuffer(), length = new DataView(b).getInt32(0, true), info = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, length)));
       let at = 4 + length;
       const ints = new Int32Array(b, at, info.ants * 5), floats = new Float32Array(b, at, info.ants * 5), ants = [];
-      for (let k = 0; k < ints.length; k += 5) ants.push({ id:ints[k], x:floats[k+1], y:floats[k+2], heading:floats[k+3], caste:ints[k+4] });
+      for (let k = 0; k < ints.length; k += 5) ants.push({ id:ints[k], x:floats[k+1], y:floats[k+2], heading:floats[k+3], caste:ints[k+4] & 255, load:ints[k+4] >> 8 });
       at += info.ants * 20;
       const n = info.width * info.height;
       if (!frame) { speed = info.speed; paused = info.paused; pressed(); }

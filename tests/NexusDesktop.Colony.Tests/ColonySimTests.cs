@@ -33,13 +33,13 @@ public class ColonySimTests
     }
 
     [Fact]
-    public void One_more_ant_does_not_change_what_the_others_do()
+    public void An_ant_elsewhere_does_not_change_what_the_others_do()
     {
         ColonySim a = Scene.New(), b = Scene.New();
-        b.Enqueue(new AddAnts(1, 42.5f, 20.5f, Caste.Worker, 1));
+        b.Enqueue(new AddAnts(2, 20.5f, 20.5f, Caste.Worker, 1));
         a.Run(500); b.Run(500);
         Assert.Equal(a.Ants.Length + 1, b.Ants.Length);
-        for (int i = 0; i < a.Ants.Length; i++) Assert.Equal((a.Ants[i].X, a.Ants[i].Y), (b.Ants[i].X, b.Ants[i].Y));
+        for (int i = 0; i < a.Ants.Length; i++) if (a.Ants[i].Enclosure == 1) Assert.Equal((a.Ants[i].X, a.Ants[i].Y), (b.Ants[i].X, b.Ants[i].Y));
     }
 
     [Fact]

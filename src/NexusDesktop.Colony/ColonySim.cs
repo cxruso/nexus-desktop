@@ -23,6 +23,7 @@ public sealed class ColonySim
     readonly ConcurrentQueue<ColonyCommand> _queue = new();
     readonly List<LoggedCommand> _log = new();
     readonly SpatialHash _near = new();
+    readonly Dictionary<long, int> _claims = new();     // food id -> ants going to it or cutting
 
     public ulong Seed { get; }
     /// <summary>Ticks done so far.</summary>
@@ -77,19 +78,24 @@ public sealed class ColonySim
         }
 
         _near.Rebuild(_enclosures, Ants);
+        CountClaims();
         var ants = CollectionsMarshal.AsSpan(_ants);
         // decide first, all from the same moment; then act
         foreach (ref var a in ants)
         {
             if (!ColonyClock.Decides(a.Id, Tick)) continue;
-            var senses = Senses.Of(a, FindEnclosure(a.Enclosure)!, _near);
-            Stroll.Decide(ref a, senses, Tick);
+            var e = FindEnclosure(a.Enclosure)!;
+            var senses = Senses.Of(a, e, _near, _food, _claims);
+            var act = RuleAnts.Decide(ref a, senses, Tick);
+            Do(ref a, e, act, senses);
         }
         foreach (ref var a in ants)
         {
             var e = FindEnclosure(a.Enclosure)!;
             Motor.Act(ref a, e);
-            if (ColonyClock.Decides(a.Id, Tick)) Stroll.Mark(a, e);
+            // marks get weaker with every step; counted here, because a mark that is too strong anywhere leads home astray
+            float less = 1 - a.Speed * ColonyClock.TickSeconds * (0.6931472f / MarkHalves);
+            a.HomeMark *= less; a.FoodMark *= less;
         }
 
         DropFood();
@@ -102,17 +108,123 @@ public sealed class ColonySim
     /// <summary>What an ant notices where it is. The other ants are as they were at the start of the last tick.</summary>
     public Senses? SensesOf(long antId)
     {
-        foreach (ref readonly var a in Ants) if (a.Id == antId) return Senses.Of(a, FindEnclosure(a.Enclosure)!, _near);
+        foreach (ref readonly var a in Ants) if (a.Id == antId) return Senses.Of(a, FindEnclosure(a.Enclosure)!, _near, _food, _claims);
         return null;
     }
 
-    /// <summary>Food with nothing under it falls, one cell a tick.</summary>
+    void CountClaims()
+    {
+        _claims.Clear();
+        foreach (ref readonly var a in Ants) if (a.Target != 0) CollectionsMarshal.GetValueRefOrAddDefault(_claims, a.Target, out _)++;
+    }
+
+    /// <summary>
+    /// Carries out what an ant decided, as far as it is possible: the rules of the world, whoever does the deciding.
+    /// Also lets it leave its marks.
+    /// </summary>
+    void Do(ref Ant a, Enclosure e, AntAct act, in Senses senses)
+    {
+        int at = a.Target == 0 ? -1 : FindFood(a.Target);
+        if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target) { a.Target = 0; a.BusyUntil = 0; }
+
+        if (act == AntAct.Claim && a.Target == 0 && a.Carries == Load.None && senses.Food.Id != 0 && FindFood(senses.Food.Id) is >= 0 and var wanted)
+        {
+            // asked again here: ants deciding in the same tick can't all have the last place
+            ref int taken = ref CollectionsMarshal.GetValueRefOrAddDefault(_claims, senses.Food.Id, out _);
+            if (taken < Math.Min(_food[wanted].Loads, FoodItem.Places)) { taken++; a.Target = senses.Food.Id; a.TargetTick = Tick; }
+        }
+        else if (act == AntAct.Cut && at >= 0 && a.Carries == Load.None && Within(a, _food[at], CutReach))
+        {
+            if (a.BusyUntil == 0) a.BusyUntil = Tick + CutTicks;
+            else if (Tick >= a.BusyUntil)
+            {
+                var f = _food[at];
+                if (f.Loads > 1) _food[at] = f with { Loads = f.Loads - 1 }; else _food.RemoveAt(at);
+                a.Carries = f.Kind == FoodKind.Sugar ? Load.Sugar : Load.Protein;
+                // the more is left, the stronger the trail; for the last piece there is none
+                a.FoodMark = f.Loads > 1 ? FullMark * Math.Clamp(f.Loads / 20f, 0.2f, 1) : 0;
+                a.Target = 0; a.BusyUntil = 0;
+            }
+        }
+        else if (act == AntAct.Store && a.Carries != Load.None && Store(a))
+        {
+            a.Carries = Load.None;
+            if (a.FoodMark > 0) e.TopUp(FieldId.Recruitment, a.X, a.Y, 20);
+            a.FoodMark = 0;
+        }
+
+        // whoever smells a stronger home mark than its own knows a shorter way now. Its own fades faster than the ones on the
+        // ground, or ants that linger would renew an old mark for ever and it would lead others astray
+        a.HomeMark = senses.AtHome ? FullMark : Math.Max(a.HomeMark * HomeMarkFades, e.Read(FieldId.Home, a.X, a.Y));
+        e.TopUp(FieldId.Home, a.X, a.Y, a.HomeMark);
+        if (a.Carries != Load.None && a.FoodMark > 0) 
+        {
+            // also with time, and faster than the trail itself fades: or an ant looking about for a place to unload would
+            // mark the nest stronger than the way to the food
+            a.FoodMark *= FoodMarkFades;
+            e.TopUp(FieldId.FoodTrail, a.X, a.Y, a.FoodMark);
+        }
+        if (a.Caste == Caste.Queen) e.TopUp(FieldId.BroodQueen, a.X, a.Y, FullMark);
+    }
+
+    /// <summary>The strength of a mark right at the nest or the food, and the cells after which it is half that.</summary>
+    const float FullMark = 100, MarkHalves = 40;
+    /// <summary>What is left of them after one decision, standing still: halved in 25 s, and in two minutes.</summary>
+    static readonly float FoodMarkFades = MathF.Pow(0.5f, ColonyClock.DecisionEvery * ColonyClock.TickSeconds / 25),
+        HomeMarkFades = MathF.Pow(0.5f, ColonyClock.DecisionEvery * ColonyClock.TickSeconds / 120);
+    /// <summary>Cells.</summary>
+    const float CutReach = 1.5f;
+    const int CutTicks = 3 * ColonyClock.TicksPerSecond;
+
+    int FindFood(long id) { for (int i = 0; i < _food.Count; i++) if (_food[i].Id == id) return i; return -1; }
+
+    static bool Within(in Ant a, FoodItem f, float reach) =>
+        f.Enclosure == a.Enclosure && (f.X - a.X) * (f.X - a.X) + (f.Y - a.Y) * (f.Y - a.Y) <= reach * reach;
+
+    /// <summary>A pile of this kind within reach with room for so many more; -1 if there is none.</summary>
+    int FindPile(int enclosure, float x, float y, FoodKind kind, int loads, long not)
+    {
+        for (int i = 0; i < _food.Count; i++)
+        {
+            var f = _food[i];
+            if (f.Stored && f.Id != not && f.Enclosure == enclosure && f.Kind == kind && f.Loads + loads <= MaxLoads
+                && (f.X - x) * (f.X - x) + (f.Y - y) * (f.Y - y) <= Senses.PileReach * Senses.PileReach) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>Puts a load on a pile of its kind close by, or starts one. False when there is no room for another pile.</summary>
+    bool Store(in Ant a)
+    {
+        var kind = a.Carries == Load.Sugar ? FoodKind.Sugar : FoodKind.Protein;
+        int pile = FindPile(a.Enclosure, a.X, a.Y, kind, 1, 0);
+        if (pile >= 0) { _food[pile] = _food[pile] with { Loads = _food[pile].Loads + 1 }; return true; }
+        if (_food.Count >= MaxFoodItems) return false;
+        _food.Add(new FoodItem(NextFoodId++, a.Enclosure, a.X, a.Y, kind, 1, Stored: true));
+        return true;
+    }
+
+    /// <summary>Loads brought into the nest so far and still there.</summary>
+    public int StoredLoads { get { int n = 0; foreach (var f in _food) if (f.Stored) n += f.Loads; return n; } }
+
+    /// <summary>Food with nothing under it drops to the ground, through grass too. What was put on a plant stays there, like fruit.</summary>
     void DropFood()
     {
         for (int i = 0; i < _food.Count; i++)
         {
             var f = _food[i];
-            if (FindEnclosure(f.Enclosure)!.IsOpen(f.X, f.Y + 1)) _food[i] = f with { Y = f.Y + 1 };
+            var e = FindEnclosure(f.Enclosure)!;
+            if (e.MaterialAt((int)f.X, (int)f.Y) is Material.Wood or Material.Leaf) continue;
+            float y = f.Y;
+            while (e.IsOpen(f.X, y + 1)) y++;
+            if (y == f.Y) continue;
+            _food[i] = f = f with { Y = y };
+            // a load let go of at the ceiling joins the pile it lands by
+            if (f.Stored && FindPile(f.Enclosure, f.X, f.Y, f.Kind, f.Loads, f.Id) is >= 0 and var pile)
+            {
+                _food[pile] = _food[pile] with { Loads = _food[pile].Loads + f.Loads };
+                _food.RemoveAt(i--);
+            }
         }
     }
 
@@ -179,7 +291,8 @@ public sealed class ColonySim
                     var a = new Ant { Id = NextAntId++, Caste = c.Caste, Enclosure = c.Enclosure, X = c.X, Y = c.Y, BornTick = Tick };
                     a.Rng = Rng.For(Seed, a.Id);
                     a.Heading = a.WantHeading = a.Rng.Range(0, MathF.Tau);
-                    a.BehaviourTick = Tick;
+                    a.Eagerness = a.Rng.NextFloat();
+                    a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick;
                     _ants.Add(a);
                 }
                 return null;
@@ -193,7 +306,7 @@ public sealed class ColonySim
     void Fill(Enclosure e, SetMaterial c)
     {
         var occupied = new HashSet<(int, int)>();
-        if (c.Material is not (Material.Open or Material.Dug))
+        if (c.Material is Material.Soil or Material.Stone)
         {
             foreach (ref readonly var a in Ants) if (a.Enclosure == e.Id) occupied.Add(((int)a.X, (int)a.Y));
             foreach (var f in _food) if (f.Enclosure == e.Id) occupied.Add(((int)f.X, (int)f.Y));

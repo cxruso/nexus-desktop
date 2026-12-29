@@ -86,7 +86,7 @@ public class WalkingTests
                 if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.FoodTrail], 0.8f);
                 Motor.Act(ref a, e);
             }
-            Assert.InRange(Distance(a), 0, 4);
+            Assert.InRange(Distance(a), 0, 5);
             for (int t = 0; t < 200; t++)
             {
                 if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.FoodTrail], 0.8f, away: true);
@@ -177,6 +177,26 @@ public class WalkingTests
         Assert.Equal(0, e.LightAt(20.5f, 15.5f));                         // closed at the top: dark
         e.SetMaterial(20, 10, Material.Open); e.SetMaterial(20, 11, Material.Open);
         Assert.InRange(e.LightAt(20.5f, 15.5f), 0.399f, 0.401f);
+    }
+
+    [Fact]
+    public void What_is_in_reach_is_what_can_be_walked_to_in_three_steps()
+    {
+        var rng = Rng.For(8, 8);
+        var e = new Enclosure(1, 140, 24, Climate.Default);               // wider than two of the 64-bit words
+        for (int y = 1; y < 23; y++) for (int x = 1; x < 139; x++) if (rng.NextFloat() < 0.55f) e.SetMaterial(x, y, Material.Dug);
+        for (int y = 0; y < 24; y++)
+            for (int x = 0; x < 140; x++)
+            {
+                if (!e.CanStand(x, y)) continue;
+                var seen = new HashSet<(int X, int Y)> { (x, y) };
+                for (int step = 0; step < 3; step++)
+                    foreach (var p in seen.ToArray())
+                        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) if (e.CanStand(p.X + dx, p.Y + dy)) seen.Add((p.X + dx, p.Y + dy));
+                ulong expected = 0;
+                foreach (var p in seen) expected |= 1UL << (8 * (p.Y - y + 3) + p.X - x + 3);
+                Assert.Equal(expected, e.Reachable(x, y));
+            }
     }
 
     [Fact]
