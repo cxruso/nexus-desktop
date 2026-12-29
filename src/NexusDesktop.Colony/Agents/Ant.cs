@@ -53,5 +53,14 @@ public struct Ant
     public long BusyUntil;
     /// <summary>It has been to the end of a trail for nothing, or after food it couldn't get to, and leaves both alone until then.</summary>
     public long IgnoresUntil;
+    /// <summary>Where it was last in the nest: it keeps track of which way that is, wherever it walks.</summary>
+    public float HomeX, HomeY;
+    /// <summary>The strongest the scent it follows has been, and when: without progress for a while it tries something else.</summary>
+    public float Best;
+    public long BestTick;
+    /// <summary>Until then it goes by its sense of direction instead of by scent.</summary>
+    public long DetourUntil;
+    /// <summary>Until then it walks about a little in the middle of a rest.</summary>
+    public long StirsUntil;
     public Rng Rng;
 }

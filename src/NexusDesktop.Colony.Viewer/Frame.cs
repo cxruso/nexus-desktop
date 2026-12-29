@@ -7,7 +7,7 @@ namespace NexusDesktop.Colony.Viewer;
 
 /// <summary>
 /// One picture of an enclosure for the page: the length of the JSON, the JSON (its length a multiple of 4), then per ant
-/// id, x, y, heading, caste + 256 * load (4 bytes each), then the cells' materials and the shown field, one byte per cell.
+/// id, x, y, heading, caste + 256 * load + 65536 * behaviour (4 bytes each), then the cells' materials and the shown field, one byte per cell.
 /// </summary>
 static class Frame
 {
@@ -46,7 +46,7 @@ static class Frame
         foreach (ref readonly var a in c.Ants)
         {
             if (a.Enclosure != e.Id) continue;
-            w.Write((int)a.Id); w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write((int)a.Caste | (int)a.Carries << 8);
+            w.Write((int)a.Id); w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write((int)a.Caste | (int)a.Carries << 8 | (int)a.Behaviour << 16);
         }
         w.Write(MemoryMarshal.AsBytes(e.Materials));
         w.Write(shown);

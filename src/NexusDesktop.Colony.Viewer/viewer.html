@@ -44,7 +44,7 @@
   <h2>Tool</h2>
   <div class="tools" id="tools"></div>
   <label>Brush size <input id="size" type="number" min="1" max="40" value="5"></label>
-  <p class="quiet">Click an ant to inspect it. Drag to move, scroll to zoom, 0 to fit.</p>
+  <p class="quiet">Click an ant to inspect it; dim ones are resting. Drag to move, scroll to zoom, 0 to fit.</p>
   <p id="note" role="status"></p>
   <h2>Show</h2>
   <label>Field <select id="field"></select></label>
@@ -154,12 +154,14 @@ function draw() {
   for (const a of frame.ants) {
     const [, c, size] = CASTE[a.caste] ?? CASTE[0];
     const dx = Math.cos(a.heading) * size, dy = Math.sin(a.heading) * size;
+    g.globalAlpha = a.resting && a.id !== selected ? .5 : 1;                 // resting, not stuck
     g.strokeStyle = c; g.lineCap = 'round'; g.lineWidth = .75 * size;
     g.beginPath(); g.moveTo(a.x - dx * .8, a.y - dy * .8); g.lineTo(a.x + dx * .4, a.y + dy * .4); g.stroke();
     g.lineWidth = .22 * size;                                                // the head end, so you see where it goes
     g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(a.x + dx * 1.3, a.y + dy * 1.3); g.stroke();
     if (a.load) { g.fillStyle = a.load === 1 ? '#f4d35e' : '#e0795c'; g.beginPath(); g.arc(a.x + dx * 1.1, a.y + dy * 1.1, .7, 0, 7); g.fill(); }
     if (a.id === selected) { g.strokeStyle = '#fff'; g.lineWidth = 1.5 / view.s; g.beginPath(); g.arc(a.x, a.y, 3 * size, 0, 7); g.stroke(); }
+    g.globalAlpha = 1;
   }
 }
 
@@ -214,7 +216,7 @@ async function next() {
       const b = await r.arrayBuffer(), length = new DataView(b).getInt32(0, true), info = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, length)));
       let at = 4 + length;
       const ints = new Int32Array(b, at, info.ants * 5), floats = new Float32Array(b, at, info.ants * 5), ants = [];
-      for (let k = 0; k < ints.length; k += 5) ants.push({ id:ints[k], x:floats[k+1], y:floats[k+2], heading:floats[k+3], caste:ints[k+4] & 255, load:ints[k+4] >> 8 });
+      for (let k = 0; k < ints.length; k += 5) ants.push({ id:ints[k], x:floats[k+1], y:floats[k+2], heading:floats[k+3], caste:ints[k+4] & 255, load:ints[k+4] >> 8 & 255, resting:ints[k+4] >> 16 === 1 });
       at += info.ants * 20;
       const n = info.width * info.height;
       if (!frame) { speed = info.speed; paused = info.paused; pressed(); }

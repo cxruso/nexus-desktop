@@ -86,8 +86,11 @@ public class FieldTests
         for (int i = 0; i < 5; i++) e.TopUp(FieldId.Home, 16.5f, 19.5f, 10);
         Assert.Equal(10, e.Read(FieldId.Home, 16.5f, 19.5f));
         for (int i = 0; i < 50; i++) e.StepFields(climate: false);
-        Assert.Equal(0, e.Read(FieldId.Home, 16.5f, 17.5f));
-        Assert.True(e.Read(FieldId.Home, 19.5f, 19.5f) > 0);
+        Assert.Equal(0, e.Read(FieldId.Home, 17.5f, 19.5f));              // a trail stays where it was laid
+        e.Deposit(FieldId.Waste, 16.5f, 19.5f, 10);
+        for (int i = 0; i < 50; i++) e.StepFields(climate: false);
+        Assert.True(e.Read(FieldId.Waste, 19.5f, 19.5f) > 0);             // other smells spread, along the ground
+        Assert.Equal(0, e.Read(FieldId.Waste, 16.5f, 17.5f));
     }
 
     [Fact]

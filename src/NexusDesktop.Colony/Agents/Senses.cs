@@ -4,7 +4,10 @@ using NexusDesktop.Colony.World;
 
 namespace NexusDesktop.Colony.Agents;
 
-/// <summary>A scent as an ant notices it: how strong, how much stronger it gets nearby (both 0..1), and which way that is (radians).</summary>
+/// <summary>
+/// A scent as an ant notices it: the strongest within reach, how much stronger that is than right here (both 0..1), and
+/// which way it is (radians). A step beside a trail it still smells the trail.
+/// </summary>
 public readonly record struct Scent(float Level, float Slope, float Uphill);
 
 /// <summary>Food an ant smells: how far (cells) and which way. Id 0: none.</summary>
@@ -32,6 +35,8 @@ public struct Senses
     const float HalfScent = 1;
 
     public Scents Scents;
+    /// <summary>How fresh the air is: 1 in the open, staler the deeper in the nest. Its way up is the way out.</summary>
+    public Scent Air;
     /// <summary>0 at 10 °C, 1 at 40 °C.</summary>
     public float Temperature;
     public float Humidity, Light;
@@ -53,7 +58,14 @@ public struct Senses
     {
         var s = new Senses();
         ulong reach = e.Reachable((int)a.X, (int)a.Y);
-        for (int f = 0; f < Scents.Count; f++) s.Scents[f] = Smell(e, (FieldId)f, a, reach);
+        for (int f = 0; f < Scents.Count; f++) if (e.HasAny((FieldId)f)) s.Scents[f] = Smell(e.Field((FieldId)f), e.Width, a, reach);
+        if (e.MaterialAt((int)a.X, (int)a.Y) != Material.Dug) s.Air = new(1, 0, 0);
+        else
+        {
+            // the share of light says how far the opening is, by the way air takes too
+            var air = Smell(e.Daylight, e.Width, a, reach);
+            s.Air = air with { Level = MathF.Pow(e.Daylight[(int)a.Y * e.Width + (int)a.X], 0.15f) };
+        }
         s.Temperature = Math.Clamp((e.Read(FieldId.Temperature, a.X, a.Y) - 10) / 30, 0, 1);
         s.Humidity = Math.Clamp(e.Read(FieldId.Humidity, a.X, a.Y), 0, 1);
         s.Light = e.LightAt(a.X, a.Y);
@@ -90,11 +102,9 @@ public struct Senses
     /// ant keeps its direction. Cells it can't stand in are never among them: a wall smells of nothing, which must not be
     /// taken for "less that way".
     /// </summary>
-    static Scent Smell(Enclosure e, FieldId id, in Ant a, ulong reach)
+    static Scent Smell(ReadOnlySpan<float> field, int width, in Ant a, ulong reach)
     {
-        if (!e.HasAny(id)) return default;
-        int x = (int)a.X, y = (int)a.Y, width = e.Width, middle = y * width + x;
-        var field = e.Field(id);
+        int x = (int)a.X, y = (int)a.Y, middle = y * width + x;
         float here = field[middle], best = here, bestScore = here, hx = MathF.Cos(a.Heading), hy = MathF.Sin(a.Heading);
         int toX = 0, toY = 0;
         for (ulong left = reach & ~(1UL << 27); left != 0; left &= left - 1)
@@ -106,7 +116,7 @@ public struct Senses
             if (score > bestScore) { bestScore = score; best = there; toX = dx; toY = dy; }
         }
         float slope = best > here ? (best - here) / best : 0;
-        return new(here / (here + HalfScent), slope, slope > 0 ? MathF.Atan2(y + toY + 0.5f - a.Y, x + toX + 0.5f - a.X) : 0);
+        return new(best / (best + HalfScent), slope, slope > 0 ? MathF.Atan2(y + toY + 0.5f - a.Y, x + toX + 0.5f - a.X) : 0);
     }
 
     const float Ahead = 1.02f;

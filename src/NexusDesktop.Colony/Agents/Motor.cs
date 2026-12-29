@@ -23,10 +23,10 @@ public static class Motor
 
     public static void Rest(ref Ant a) => a.WantSpeed = 0;
 
-    /// <summary>On in roughly the same direction, never quite straight.</summary>
-    public static void Explore(ref Ant a)
+    /// <summary>On in roughly the same direction, never quite straight. <paramref name="drift"/> 1 is a stroll, less is straighter.</summary>
+    public static void Explore(ref Ant a, float drift = 1)
     {
-        a.WantHeading = Wrap(a.WantHeading + a.Rng.Range(-Drift, Drift));
+        a.WantHeading = Wrap(a.WantHeading + a.Rng.Range(-Drift, Drift) * drift);
         a.WantSpeed = a.Rng.Range(0.6f, 1) * TopSpeed(a.Caste);
     }
 
@@ -40,6 +40,13 @@ public static class Motor
         if (scent.Slope <= 0) return;                                     // at the top: away means anywhere
         float to = away ? scent.Uphill + MathF.PI : scent.Uphill;
         a.WantHeading = Wrap(a.WantHeading + Math.Clamp(keenness, 0, 1) * Between(a.WantHeading, to));
+    }
+
+    /// <summary>Roughly in a direction, for when it knows where something is but not the way there.</summary>
+    public static void Head(ref Ant a, float direction, float keenness)
+    {
+        Explore(ref a);
+        a.WantHeading = Wrap(a.WantHeading + Math.Clamp(keenness, 0, 1) * Between(a.WantHeading, direction));
     }
 
     /// <summary>Straight to a point it can sense, slowing down on arrival. It gets round small things, not out of a maze.</summary>

@@ -38,11 +38,14 @@ public enum FieldId
 /// </summary>
 public readonly record struct FieldRule(float Spread, float HalfLife, bool Climate)
 {
-    /// <summary>First guesses, to be tuned once ants follow scents.</summary>
+    /// <summary>
+    /// Marks ants lay to find their way stay where they are laid. If they spread, they would thin out sooner on wide
+    /// ground than on narrow, get weaker towards what they lead to, and have ants circle halfway.
+    /// </summary>
     static readonly FieldRule[] Rules =
     {
-        new(0.10f, 45, false),    // FoodTrail: gone minutes after the food is
-        new(0.15f, 400, false),   // Home
+        new(0, 45, false),        // FoodTrail: gone a few minutes after the food is
+        new(0, 400, false),       // Home
         new(0.50f, 10, false),    // Alarm: quick to spread, quick to go
         new(0.25f, 60, false),    // Recruitment
         new(0.10f, 90, false),    // Digging

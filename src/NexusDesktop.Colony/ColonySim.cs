@@ -155,6 +155,7 @@ public sealed class ColonySim
 
         // whoever smells a stronger home mark than its own knows a shorter way now. Its own fades faster than the ones on the
         // ground, or ants that linger would renew an old mark for ever and it would lead others astray
+        if (senses.AtHome) { a.HomeX = a.X; a.HomeY = a.Y; }
         a.HomeMark = senses.AtHome ? FullMark : Math.Max(a.HomeMark * HomeMarkFades, e.Read(FieldId.Home, a.X, a.Y));
         e.TopUp(FieldId.Home, a.X, a.Y, a.HomeMark);
         if (a.Carries != Load.None && a.FoodMark > 0) 
@@ -291,6 +292,7 @@ public sealed class ColonySim
                     var a = new Ant { Id = NextAntId++, Caste = c.Caste, Enclosure = c.Enclosure, X = c.X, Y = c.Y, BornTick = Tick };
                     a.Rng = Rng.For(Seed, a.Id);
                     a.Heading = a.WantHeading = a.Rng.Range(0, MathF.Tau);
+                    a.HomeX = a.X; a.HomeY = a.Y;
                     a.Eagerness = a.Rng.NextFloat();
                     a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick;
                     _ants.Add(a);

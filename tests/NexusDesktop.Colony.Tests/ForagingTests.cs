@@ -143,6 +143,109 @@ public class ForagingTests
         Assert.Equal(Scene.Print(a), Scene.Print(b));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Ants_get_somewhere_and_nobody_looks_dead(int seed)
+    {
+        var s = Headquarters((ulong)seed, 150);
+        s.Enqueue(new AddAnts(1, 150.5f, 138.5f, Caste.Major, 12));
+        s.Enqueue(new AddFood(1, 58.5f, 80.5f, FoodKind.Sugar, 60));
+        s.Enqueue(new AddFood(1, 224.5f, 80.5f, FoodKind.Protein, 40));
+        s.Step();
+        int walked = 0, nowhere = 0;
+        var still = new Dictionary<long, (float X, float Y, long Since)>();
+        long longest = 0;
+        for (int half = 0; half < 60; half++)                             // half-minutes, until long after the food is gone
+        {
+            var tracks = s.Ants.ToArray().ToDictionary(a => a.Id, a => (L: a.X, R: a.X, T: a.Y, B: a.Y, X: a.X, Y: a.Y, Way: 0f));
+            for (int t = 0; t < 600; t++)
+            {
+                s.Step();
+                foreach (var a in s.Ants)
+                {
+                    var k = tracks[a.Id];
+                    tracks[a.Id] = (MathF.Min(k.L, a.X), MathF.Max(k.R, a.X), MathF.Min(k.T, a.Y), MathF.Max(k.B, a.Y), a.X, a.Y, k.Way + MathF.Abs(a.X - k.X) + MathF.Abs(a.Y - k.Y));
+                    if (a.Caste == Caste.Queen) continue;
+                    if (!still.TryGetValue(a.Id, out var l) || MathF.Abs(l.X - a.X) + MathF.Abs(l.Y - a.Y) > 1) still[a.Id] = (a.X, a.Y, s.Tick);
+                    else longest = Math.Max(longest, s.Tick - l.Since);
+                }
+            }
+            foreach (var k in tracks.Values)
+            {
+                if (k.Way < 50) continue;
+                walked++;
+                if (k.R - k.L <= 14 && k.B - k.T <= 14) nowhere++;
+            }
+        }
+        // before ants noticed that they were getting nowhere it was one in eight
+        Assert.True(nowhere < walked * 0.03, $"{nowhere} of {walked} half-minutes of walking led nowhere");
+        Assert.True(longest < 6 * 60 * ColonyClock.TicksPerSecond, $"an ant stood still for {longest / ColonyClock.TicksPerSecond} s");
+    }
+
+    [Fact]
+    public void An_empty_handed_ant_leaves_a_trail_that_leads_to_nothing()
+    {
+        var s = Headquarters(6, 150);
+        s.Enqueue(new AddFood(1, 58.5f, 80.5f, FoodKind.Sugar, 40));
+        s.Step();
+        while (s.Food.Any(f => !f.Stored)) s.Step();
+        // newcomers still come to look while the trail fades, but none of them stays
+        var since = new Dictionary<long, long>();
+        long longest = 0;
+        for (int t = 0; t < 5 * 60 * ColonyClock.TicksPerSecond; t++)
+        {
+            s.Step();
+            foreach (var a in s.Ants)
+            {
+                if (MathF.Abs(a.X - 58) > 12 || a.Y < 88 || a.Y > 108) { since.Remove(a.Id); continue; }
+                since.TryAdd(a.Id, s.Tick);
+                longest = Math.Max(longest, s.Tick - since[a.Id]);
+            }
+        }
+        Assert.True(longest < 60 * ColonyClock.TicksPerSecond, $"an ant hung about for {longest / ColonyClock.TicksPerSecond} s where the food was");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Followers_reach_the_end_of_a_trail_instead_of_losing_it_halfway(int seed)
+    {
+        var s = Headquarters((ulong)seed, 120);
+        s.Enqueue(new AddFood(1, 40.5f, 80.5f, FoodKind.Sugar, 60));
+        s.Step();
+        var before = new Dictionary<long, long>();
+        int gaveUp = 0, halfway = 0;
+        for (int t = 0; t < 10 * 1_200; t++)
+        {
+            s.Step();
+            foreach (var a in s.Ants)
+            {
+                if (a.IgnoresUntil > before.GetValueOrDefault(a.Id) && s.Enclosures[0].MaterialAt((int)a.X, (int)a.Y) != Material.Dug)
+                {
+                    gaveUp++;
+                    if (MathF.Abs(a.X - 40.5f) > 15) halfway++;
+                }
+                before[a.Id] = a.IgnoresUntil;
+            }
+        }
+        Assert.True(gaveUp > 20);                                         // the food does run out
+        Assert.True(halfway <= gaveUp / 10, $"{halfway} of {gaveUp} gave up on the way");
+    }
+
+    [Fact]
+    public void The_air_gets_staler_inwards_and_leads_out()
+    {
+        var s = Headquarters(1, 30);
+        s.Run(100);
+        foreach (var a in s.Ants)
+        {
+            var air = s.SensesOf(a.Id)!.Value.Air;
+            if (s.Enclosures[0].MaterialAt((int)a.X, (int)a.Y) == Material.Dug) { Assert.InRange(air.Level, 0f, 1f); if (a.Y > 110) Assert.True(air.Level < 0.95f && air.Slope > 0); }
+            else Assert.Equal(1, air.Level);
+        }
+    }
+
     [Fact]
     public void The_queen_stays_in_her_chamber()
     {

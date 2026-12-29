@@ -76,20 +76,20 @@ public class WalkingTests
     public void Following_a_scent_leads_to_where_it_comes_from_and_away_leads_away()
     {
         var e = Room();
-        for (int i = 0; i < 1_500; i++) { e.Deposit(FieldId.FoodTrail, 40.5f, 24.5f, 40); e.StepFields(climate: false); }
+        for (int i = 0; i < 1_500; i++) { e.Deposit(FieldId.Waste, 40.5f, 24.5f, 40); e.StepFields(climate: false); }
         float Distance(in Ant a) => MathF.Sqrt((a.X - 40.5f) * (a.X - 40.5f) + (a.Y - 24.5f) * (a.Y - 24.5f));
         for (long id = 1; id <= 20; id++)
         {
             var a = At(28.5f, 14.5f + id, id);
             for (int t = 0; t < 400; t++)
             {
-                if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.FoodTrail], 0.8f);
+                if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.Waste], 0.8f);
                 Motor.Act(ref a, e);
             }
             Assert.InRange(Distance(a), 0, 5);
             for (int t = 0; t < 200; t++)
             {
-                if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.FoodTrail], 0.8f, away: true);
+                if (t % 4 == 0) Motor.Follow(ref a, Feel(a, e).Scents[(int)FieldId.Waste], 0.8f, away: true);
                 Motor.Act(ref a, e);
             }
             Assert.True(Distance(a) > 8);
