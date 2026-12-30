@@ -67,4 +67,6 @@ public struct Ant
     /// <summary>Until then it walks about a little in the middle of a rest.</summary>
     public long StirsUntil;
     public Rng Rng;
+    /// <summary>Why it does what it does, for whoever looks. Not saved: it is there again after the next decision.</summary>
+    public Thought Thought;
 }

@@ -80,8 +80,11 @@ static class Frame
             var s = c.SensesOf(id)!.Value;
             var scents = new Dictionary<string, object>();
             for (int f = 0; f < Scents.Count; f++) scents[((FieldId)f).ToString()] = new { s.Scents[f].Level, s.Scents[f].Slope, s.Scents[f].Uphill };
+            var (what, why) = a.Thought.Explain();
             return new
             {
+                What = what, Why = why,
+                Before = c.Journal!.Of(id).Select(j => { var (w, y) = j.Thought.Explain(); return new { j.Tick, What = w, Why = y, j.X, j.Y }; }),
                 a.Id, Caste = a.Caste.ToString(), a.Enclosure, a.X, a.Y, a.Heading, a.Speed,
                 AgeSeconds = (c.Tick - a.BornTick) * (double)ColonyClock.TickSeconds,
                 Behaviour = a.Behaviour.ToString(), BehaviourSeconds = (c.Tick - a.BehaviourTick) * (double)ColonyClock.TickSeconds,

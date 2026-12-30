@@ -8,7 +8,7 @@
 <style>
   :root { --bg:#14171a; --panel:#1d2125; --line:#343a40; --text:#e4e6e8; --quiet:#9aa3ab; --accent:#e8a13a; }
   * { box-sizing:border-box; }
-  body { margin:0; height:100vh; display:grid; grid-template:auto 1fr / 1fr 270px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,sans-serif; }
+  body { margin:0; height:100vh; height:100dvh; display:grid; grid-template:auto 1fr / 1fr 270px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,sans-serif; }
   header { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
   header b { font-variant-numeric:tabular-nums; font-weight:600; }
   .group { display:flex; gap:4px; align-items:center; }
@@ -26,9 +26,20 @@
   label { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0; color:var(--quiet); }
   label input, label select { width:120px; }
   table { width:100%; border-collapse:collapse; } td { padding:2px 0; } td:first-child { color:var(--quiet); } td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
-  td.part { text-align:left !important; padding-top:12px; color:var(--text) !important; font-weight:600; }
   .quiet { color:var(--quiet); margin:4px 0; }
   .ramp { height:9px; border-radius:3px; margin-top:6px; } .ends { display:flex; justify-content:space-between; color:var(--quiet); font-size:12px; font-variant-numeric:tabular-nums; }
+  #ant h3 { margin:0; font-size:17px; line-height:1.25; } #ant .why { margin:4px 0 8px; }
+  #ant .who { display:flex; justify-content:space-between; align-items:center; gap:8px; color:var(--quiet); margin-bottom:4px; }
+  #before { list-style:none; margin:0; padding:0; border-left:2px solid var(--line); }
+  #before button { width:100%; text-align:left; background:none; border:0; border-radius:0 5px 5px 0; padding:5px 8px; display:grid; grid-template-columns:44px 1fr auto; gap:0 6px; }
+  #before button:hover { background:#282d32; } #before button[aria-expanded=true] { background:#282d32; box-shadow:-2px 0 0 var(--accent); }
+  #before time, #before .for { color:var(--quiet); font-variant-numeric:tabular-nums; } #before .because { grid-column:2/-1; color:var(--quiet); }
+  summary { cursor:pointer; margin:14px 0 4px; font-weight:600; font-size:13px; }
+  @media (max-width:700px) {
+    body { grid-template:auto 44vh 1fr / 1fr; grid-template:auto 44dvh 1fr / 1fr; }
+    aside { border-left:0; border-top:1px solid var(--line); } .stats { margin-left:0; flex-wrap:wrap; gap:2px 12px; font-size:13px; }
+    button { padding:7px 11px; } #before button { padding:8px; }
+  }
   #lost { position:absolute; inset:auto 0 0 0; padding:8px 12px; background:#7c2c22; } #note { color:var(--accent); white-space:pre-line; }
 </style>
 </head>
@@ -41,10 +52,17 @@
 </header>
 <main><canvas id="view"></canvas><div id="lost" hidden>The viewer program has ended or can't be reached. Trying again…</div></main>
 <aside>
+  <div id="ant" hidden>
+    <div class="who"><span id="who"></span><button id="follow" aria-pressed="false">Follow</button></div>
+    <h3 id="what"></h3><p class="why" id="why"></p>
+    <h2>Before that</h2>
+    <ol id="before"></ol>
+    <details><summary>Everything it senses</summary><div id="senses"></div></details>
+  </div>
   <h2>Tool</h2>
   <div class="tools" id="tools"></div>
   <label>Brush size <input id="size" type="number" min="1" max="40" value="5"></label>
-  <p class="quiet">Click an ant to inspect it; dim ones are resting. Drag to move, scroll to zoom, 0 to fit.</p>
+  <p class="quiet">Click an ant to see what it does and why; dim ones are resting. Drag to move, scroll or pinch to zoom, 0 to fit.</p>
   <p id="note" role="status"></p>
   <h2>Show</h2>
   <label>Field <select id="field"></select></label>
@@ -55,8 +73,6 @@
   <label>Humidity % <input id="humidity" type="number" min="0" max="100" step="5"></label>
   <label>Light % <input id="light" type="number" min="0" max="100" step="5"></label>
   <button id="climate">Set climate</button>
-  <h2>Ant</h2>
-  <div id="ant"><p class="quiet">None selected.</p></div>
 </aside>
 <script>
 'use strict';
@@ -66,10 +82,9 @@ const TOOLS = { look:'Look', dig:'Dig', soil:'Soil', stone:'Stone', sugar:'Sugar
 const FIELDS = { '':'none', Home:'Home scent', FoodTrail:'Food trail', Alarm:'Alarm', Recruitment:'Recruitment', Digging:'Digging', BroodQueen:'Brood and queen', Waste:'Waste', Temperature:'Temperature', Humidity:'Humidity', Light:'Light' };
 const CLIMATE = new Set(['Temperature', 'Humidity']), SENSED = ['FoodTrail', 'Home', 'Alarm', 'Recruitment', 'Digging', 'BroodQueen', 'Waste'];
 const MATERIAL = [[30,36,42],[122,90,62],[128,132,136],[70,92,104],[58,44,33],[104,74,46],[62,104,58]];     // open, soil, stone, glass, dug, wood, leaf
-const DOING = { Explore:'Exploring', Rest:'Resting', Forage:'Foraging', FollowTrail:'Following a trail' };
 const passable = m => m === 0 || m > 3;
 const CASTE = [['Worker','#f2ede4',1],['Major','#ffb454',1.4],['Soldier','#ff6b57',1.4],['Queen','#c79bff',2.2]];
-let tool = 'look', speed = 1, paused = false, selected = 0, frame = null, view = null, noteUntil = 0, enclosure = 0, climateOf = -1;
+let tool = 'look', speed = 1, paused = false, selected = 0, frame = null, view = null, noteUntil = 0, enclosure = 0, climateOf = -1, follow = false, open = -1, spot = null, listed = '';
 
 const post = async (path, body = {}) => {
   try {
@@ -95,10 +110,12 @@ const pressed = () => {
   for (const b of $('tools').children) b.setAttribute('aria-pressed', b.dataset.tool === tool);
   for (const b of $('speeds').children) b.setAttribute('aria-pressed', !paused && +b.dataset.speed === speed);
   $('pause').textContent = paused ? 'Resume' : 'Pause';
+  $('follow').setAttribute('aria-pressed', follow);
   canvas.style.cursor = tool === 'look' ? 'grab' : 'crosshair';
 };
 $('pause').onclick = () => { paused = !paused; run(); };
 $('step').onclick = () => { paused = true; pressed(); post('/step'); };
+$('follow').onclick = () => { follow = !follow; if (follow && view && view.s < 8) view = { ...view, s:8 }; pressed(); };
 $('save').onclick = () => post('/save');
 $('enclosure').onchange = () => { enclosure = +$('enclosure').value; view = null; };
 $('climate').onclick = () => post('/command', { tool:'climate', enclosure, temperature:+$('temperature').value, humidity:+$('humidity').value / 100, light:+$('light').value / 100 });
@@ -143,6 +160,8 @@ function draw() {
   if (!frame) return;
   const { width:w, height:h, food } = frame.info;
   view ??= fit(w, h);
+  const chosen = follow && !drag && !pinch && frame.ants.find(a => a.id === selected);
+  if (chosen) { view.x = canvas.clientWidth / 2 - chosen.x * view.s; view.y = canvas.clientHeight / 2 - chosen.y * view.s; }
   g.translate(view.x, view.y); g.scale(view.s, view.s);
   g.imageSmoothingEnabled = false;
   g.drawImage(cellsCanvas, 0, 0);
@@ -150,6 +169,10 @@ function draw() {
     const size = 1 + Math.sqrt(f.loads) * .35;
     g.fillStyle = f.kind === 'Sugar' ? '#f4d35e' : '#d8745a';
     g.beginPath(); g.arc(f.x, f.y, size, 0, 7); g.fill();
+  }
+  if (spot) {                                                                // where the chosen moment was
+    g.strokeStyle = '#e8a13a'; g.lineWidth = 2 / view.s; g.setLineDash([5 / view.s, 4 / view.s]);
+    g.beginPath(); g.arc(spot.x, spot.y, Math.max(4, 11 / view.s), 0, 7); g.stroke(); g.setLineDash([]);
   }
   for (const a of frame.ants) {
     const [, c, size] = CASTE[a.caste] ?? CASTE[0];
@@ -193,21 +216,41 @@ function showInfo(i) {
     climateOf = i.enclosure;
     $('temperature').value = i.climate.temperature; $('humidity').value = Math.round(i.climate.humidity * 100); $('light').value = Math.round(i.climate.light * 100);
   }
-  const a = i.selected;
-  if (!a) { $('ant').innerHTML = '<p class="quiet">None selected.</p>'; return; }
-  const rows = [['Id', a.id], ['Caste', a.caste], ['Age', clock(a.ageSeconds)], ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
+  showAnt(i.selected, i.tick);
+}
+const short = s => s < 1 ? '' : s < 60 ? `${Math.floor(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h`;
+function showAnt(a, tick) {
+  $('ant').hidden = !a;
+  if (!a) { listed = ''; spot = null; return; }
+  const last = a.before.at(-1);
+  $('who').textContent = `${a.caste} ${a.id}`;
+  $('what').textContent = a.falling ? 'Falls' : a.what;
+  $('why').textContent = a.falling ? 'There is nothing to hold on to here.' : a.why;
+  // only when something changed: a list that is rebuilt all the time can't be tapped
+  const key = `${a.id} ${last?.tick} ${a.before.length} ${open}`;
+  if (key !== listed) {
+    listed = key;
+    $('before').replaceChildren(...a.before.slice(0, -1).map((e, k) => {
+      const li = document.createElement('li'), b = document.createElement('button'), part = (tag, text, name) => { const x = document.createElement(tag); x.textContent = text; if (name) x.className = name; b.append(x); };
+      part('time', clock(e.tick / 20).replace(/^00:/, '')); part('span', e.what); part('span', short((a.before[k + 1].tick - e.tick) / 20), 'for');
+      if (e.tick === open && e.why) part('span', e.why, 'because');
+      b.setAttribute('aria-expanded', e.tick === open);
+      b.onclick = () => {
+        if (window.jumpTo) { window.jumpTo(e.tick); return; }                  // a recording can go back, a live colony only shows where it was
+        open = open === e.tick ? -1 : e.tick; spot = open < 0 ? null : { x:e.x, y:e.y }; if (spot && follow) { follow = false; pressed(); }
+      };
+      li.append(b); return li;
+    }).reverse());
+  }
+  const rows = [['Age', clock(a.ageSeconds)], ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
     ['Heading', Math.round(a.heading * 180 / Math.PI) + '°'], ['Speed', a.speed.toFixed(1) + ' cells/s'],
-    ['Doing', a.falling ? 'Falling' : a.cutting ? 'Cutting food' : `${DOING[a.behaviour] ?? a.behaviour}, ${Math.floor(a.behaviourSeconds)} s`],
     ['Carries', a.carries === 'None' ? 'nothing' : a.carries.toLowerCase()], ['Eagerness', number(a.eagerness)],
-    ['Senses, 0 to 1'],
     ['Crowding', `${number(a.crowding)} (${a.antsNear} near)`], ['Temperature', number(a.temperature)], ['Humidity', number(a.humidity)], ['Light', number(a.light)],
     ['Underground', a.underground ? 'yes' : 'no'], ['Soil in reach', a.soilNear ? 'yes' : 'no'], ['Food in reach', a.foodNear ? 'yes' : 'no'],
     ...SENSED.map(k => [FIELDS[k], a.scents[k].level ? `${number(a.scents[k].level)}, slope ${number(a.scents[k].slope)}` : '0'])];
   const table = document.createElement('table');
-  for (const [k, v] of rows) {
-    if (v === undefined) { const c = table.insertRow().insertCell(); c.colSpan = 2; c.textContent = k; c.className = 'part'; continue; }
-    const r = table.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
-  $('ant').replaceChildren(table);
+  for (const [k, v] of rows) { const r = table.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; }
+  $('senses').replaceChildren(table);
 }
 async function next() {
   try {
@@ -232,20 +275,31 @@ async function next() {
 
 // --- the mouse ---
 const cell = e => { const b = canvas.getBoundingClientRect(); return { x:(e.clientX - b.left - view.x) / view.s, y:(e.clientY - b.top - view.y) / view.s }; };
-let drag = null;
+let drag = null, pinch = null;
+const fingers = new Map();
+const between = () => { const [a, b] = [...fingers.values()], r = canvas.getBoundingClientRect(); return { x:(a.x + b.x) / 2 - r.left, y:(a.y + b.y) / 2 - r.top, far:Math.hypot(a.x - b.x, a.y - b.y) }; };
 const BRUSHES = new Set(['dig', 'soil', 'stone']);
 const use = p => post('/command', { tool, enclosure, x:p.x, y:p.y, size:Math.min(40, Math.max(1, Math.round(+$('size').value) || 1)) });
 canvas.onpointerdown = e => {
   if (!frame || !view) return;
   canvas.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, { x:e.clientX, y:e.clientY });
+  if (fingers.size === 2) { drag = null; pinch = { ...between(), view }; return; }
+  if (fingers.size > 2) return;
   const p = cell(e);
   drag = { x:e.clientX, y:e.clientY, vx:view.x, vy:view.y, moved:false, pan:tool === 'look' || e.button !== 0, last:p };
   if (!drag.pan) use(p);
 };
 canvas.onpointermove = e => {
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x:e.clientX, y:e.clientY });
+  if (pinch && fingers.size === 2) {
+    const now = between(), s = Math.min(60, Math.max(.5, pinch.view.s * now.far / Math.max(1, pinch.far)));
+    view = { s, x:now.x - (pinch.x - pinch.view.x) * s / pinch.view.s, y:now.y - (pinch.y - pinch.view.y) * s / pinch.view.s };
+    return;
+  }
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.hypot(dx, dy) > 4) drag.moved = true;
+  if (Math.hypot(dx, dy) > 6) { drag.moved = true; if (drag.pan && follow) { follow = false; pressed(); } }
   if (drag.pan) { if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; } return; }
   if (!BRUSHES.has(tool)) return;
   const p = cell(e), far = Math.hypot(p.x - drag.last.x, p.y - drag.last.y), gap = Math.max(1, $('size').value / 2);
@@ -254,14 +308,16 @@ canvas.onpointermove = e => {
   for (let k = 1; k <= n; k++) use({ x:drag.last.x + (p.x - drag.last.x) * k / n, y:drag.last.y + (p.y - drag.last.y) * k / n });
   drag.last = p;
 };
+const lift = e => { fingers.delete(e.pointerId); if (fingers.size < 2) pinch = null; };
 canvas.onpointerup = e => {
+  lift(e);
   if (drag?.pan && !drag.moved && e.button === 0) {
-    const p = cell(e); let best = Math.max(3, 12 / view.s); selected = 0;
+    const p = cell(e); let best = Math.max(3, 16 / view.s); selected = 0; open = -1; spot = null;
     for (const a of frame.ants) { const d = Math.hypot(a.x - p.x, a.y - p.y); if (d < best) { best = d; selected = a.id; } }
   }
   drag = null;
 };
-canvas.onpointercancel = () => drag = null;
+canvas.onpointercancel = e => { lift(e); drag = null; };
 canvas.oncontextmenu = e => e.preventDefault();
 canvas.addEventListener('wheel', e => {
   e.preventDefault(); if (!view) return;

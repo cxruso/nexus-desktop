@@ -44,6 +44,9 @@ public sealed class ColonySim
     /// <summary>Told about a command that could not be applied, and why. Called on the thread that calls <see cref="Step"/>.</summary>
     public Action<ColonyCommand, string>? Refused { get; set; }
 
+    /// <summary>Set one to be able to look up why ants did what they did. It changes nothing in the colony.</summary>
+    public Journal? Journal { get; set; }
+
     internal int NextEnclosureId { get; private set; } = 1;
     internal long NextAntId { get; private set; } = 1;
     internal long NextFoodId { get; private set; } = 1;
@@ -87,6 +90,7 @@ public sealed class ColonySim
             var e = FindEnclosure(a.Enclosure)!;
             var senses = Senses.Of(a, e, _near, _food, _claims);
             var act = RuleAnts.Decide(ref a, senses, Tick);
+            Journal?.Note(a, Tick);
             Do(ref a, e, act, senses);
         }
         foreach (ref var a in ants)

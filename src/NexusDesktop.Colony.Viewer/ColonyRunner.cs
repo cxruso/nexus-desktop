@@ -29,6 +29,7 @@ sealed class ColonyRunner : IDisposable
     public ColonyRunner(ColonySim colony)
     {
         _colony = colony;
+        _colony.Journal = new();
         _colony.Refused = (c, why) => { _notes.Enqueue($"{c.GetType().Name}: {why}"); if (_notes.Count > 4) _notes.Dequeue(); };
         _thread = new Thread(Loop) { IsBackground = true, Name = "colony" };
         _thread.Start();
