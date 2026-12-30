@@ -125,6 +125,9 @@ sealed class ViewerServer : IDisposable
         if (j.GetProperty("tool").GetString() == "pace") return new SetPace(j.GetProperty("pace").GetSingle());
         if (j.GetProperty("tool").GetString() == "nature") return new SetNature(enclosure, j.GetProperty("on").GetBoolean() ? Nature.Default : default);
 
+        if (j.GetProperty("tool").GetString() == "fill") return new FillDish(j.GetProperty("dish").GetInt64());
+        if (j.GetProperty("tool").GetString() == "undish") return new RemoveDish(j.GetProperty("dish").GetInt64());
+
         float x = j.GetProperty("x").GetSingle(), y = j.GetProperty("y").GetSingle();
         int size = Math.Clamp(j.GetProperty("size").GetInt32(), 1, 40);
         SetMaterial Brush(Material m) => new(enclosure, (int)MathF.Floor(x) - size / 2, (int)MathF.Floor(y) - size / 2, size, size, m);
@@ -135,6 +138,7 @@ sealed class ViewerServer : IDisposable
             "stone" => Brush(Material.Stone),
             "sugar" => new AddFood(enclosure, x, y, FoodKind.Sugar, 40),
             "protein" => new AddFood(enclosure, x, y, FoodKind.Protein, 40),
+            "water" => new AddDish(enclosure, x, y),
             "ants" => new AddAnts(enclosure, x, y, Caste.Worker, 10),
             var other => throw new ArgumentException($"unknown tool {other}"),
         };

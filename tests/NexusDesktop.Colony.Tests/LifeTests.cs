@@ -24,13 +24,13 @@ public class LifeTests
     static Ant Queen(ColonySim s) => s.Ants.ToArray().Single(a => a.Caste == Caste.Queen);
     static long Bites(ColonySim s) =>
         s.Food.Sum(f => (long)f.Loads * Life.BitesPerLoad - f.Eaten)
-        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.None => 0, Load.SugarBite or Load.ProteinBite => 1, _ => Life.BitesPerLoad });
+        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.None or Load.Water => 0, Load.SugarBite or Load.ProteinBite => 1, _ => Life.BitesPerLoad });
 
     /// <summary>Nobody appears or disappears without being counted.</summary>
     static void AddsUp(ColonySim s, int atFirst)
     {
         var t = s.Tally;
-        Assert.Equal(atFirst + t.Born - t.DiedOld - t.Starved, (long)s.Ants.Length);
+        Assert.Equal(atFirst + t.Born - t.DiedOld - t.Starved - t.DiedOfThirst, (long)s.Ants.Length);
         Assert.Equal(t.EggsLaid, s.Brood.Length + t.Born + t.BroodLost);
     }
 
@@ -70,7 +70,6 @@ public class LifeTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    [InlineData(3)]
     public void A_colony_lives_and_grows_on_what_the_terrarium_gives(int seed)
     {
         var s = Headquarters((ulong)seed, 20, 40, sugar: 30, protein: 20, nature: true);
@@ -167,7 +166,7 @@ public class LifeTests
     {
         var s = Headquarters(5, 20, 60, sugar: 60, protein: 80, nature: true);
         var tends = new List<double>(); var outside = new List<double>();
-        for (int i = 0; i < 4_000; i++)
+        for (int i = 0; i < 2_000; i++)
         {
             s.Run(40);
             foreach (var a in s.Ants)

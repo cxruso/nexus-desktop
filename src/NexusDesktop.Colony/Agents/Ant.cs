@@ -19,10 +19,14 @@ public enum Behaviour : byte
     Eat = 4,
     /// <summary>Fetches bites from the stores for larvae and the queen.</summary>
     Tend = 5,
+    /// <summary>Goes to drink, and to bring some home.</summary>
+    FetchWater = 6,
+    /// <summary>Carries a droplet home and shares it out.</summary>
+    BringWater = 7,
 }
 
 /// <summary>What an ant holds in its jaws. The numbers are in saved colonies: only ever add at the end.</summary>
-public enum Load : byte { None = 0, Sugar = 1, Protein = 2, SugarBite = 3, ProteinBite = 4 }
+public enum Load : byte { None = 0, Sugar = 1, Protein = 2, SugarBite = 3, ProteinBite = 4, Water = 5 }
 
 /// <summary>
 /// One ant. The network's memory comes with the step that needs it. A struct in one array, so change it in place (ref), never through a copy.
@@ -83,6 +87,12 @@ public struct Ant
     public long Tends;
     /// <summary>There was nothing to eat at home; until then it goes on without.</summary>
     public long NoMealUntil;
+    /// <summary>0 (dry) to 1. Dry it is slow, and dies in the end.</summary>
+    public float Water;
+    /// <summary>What is left of the droplet it carries.</summary>
+    public byte Sips;
+    /// <summary>It has looked for water for nothing; until then it leaves it at that.</summary>
+    public long NoWaterUntil;
     public Rng Rng;
 
     /// <summary>0 when born, 1 at the end. The young look after the brood, the old go out.</summary>

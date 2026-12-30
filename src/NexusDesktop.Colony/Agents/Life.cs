@@ -16,6 +16,14 @@ public static class Life
     public const double RestingHours = 12, WalkingHours = 4, QueenHours = 8;
     /// <summary>An empty ant dies after this, and a fed one recovers in it.</summary>
     public const double WeakeningHours = 1.5;
+    /// <summary>
+    /// An ant that has drunk its fill is dry after this, the queen a bit sooner. Dry, an ant walks slowly and a queen lays
+    /// nothing; it takes long to die of it, so a dish forgotten for a day or two does not end the colony.
+    /// </summary>
+    public const double DryHours = 12, QueenDryHours = 9, DiesOfThirstHours = 20;
+    /// <summary>A larva is dry after this and waits with growing until it gets a sip.</summary>
+    public const double LarvaDryHours = 1.2;
+    public const float DrySpeed = 0.6f;
     /// <summary>What a queen lays when she wants for nothing.</summary>
     public const double EggsPerHour = 36;
     /// <summary>A dead ant is gone after this.</summary>
@@ -29,6 +37,14 @@ public static class Life
     public static float HungryBelow(in Ant a) => 0.3f + 0.15f * a.Eagerness;
     /// <summary>Below this a larva is fed, and the queen of either kind.</summary>
     public const float LarvaHungryBelow = 0.55f, QueenHungryBelow = 0.75f;
+
+    /// <summary>A droplet is this many sips. One is half of what an ant holds, and all a larva does.</summary>
+    public const int SipsPerDroplet = 8;
+    public const float SipFillsAnt = 0.5f;
+    /// <summary>Below this somebody takes a sip when offered one.</summary>
+    public const float TakesWaterBelow = 0.5f;
+    /// <summary>Below this an ant goes to the water itself: 0.2 to 0.35, each its own.</summary>
+    public static float ThirstyBelow(in Ant a) => 0.2f + 0.15f * a.Eagerness;
 
     public static double Lifespan(Caste c) => c switch { Caste.Queen => 1_500, Caste.Major => 38, Caste.Soldier => 34, _ => 30 };
 
@@ -52,9 +68,12 @@ public struct Brood
     public double Grown;
     /// <summary>0..1, larvae only.</summary>
     public float Fed;
+    /// <summary>0..1, larvae only.</summary>
+    public float Water;
     /// <summary>Hours it has gone hungry, too cold, too hot or too dry.</summary>
     public double Suffers;
 
+    public readonly bool Thirsty => Stage == Stage.Larva && Water < Life.TakesWaterBelow;
     public readonly bool Hungry => Stage == Stage.Larva && Fed < Life.LarvaHungryBelow;
 }
 
@@ -69,7 +88,7 @@ public struct Corpse
 }
 
 /// <summary>What has happened in a colony so far.</summary>
-public record struct Tally(long EggsLaid, long Born, long DiedOld, long Starved, long BroodLost);
+public record struct Tally(long EggsLaid, long Born, long DiedOld, long Starved, long BroodLost, long DiedOfThirst = 0);
 
 /// <summary>What a terrarium gives by itself, in loads per hour at pace 1: nectar on the leaves, now and then a small insect.</summary>
 public readonly record struct Nature(float Nectar, float Insects)

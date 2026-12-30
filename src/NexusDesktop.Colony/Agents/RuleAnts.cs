@@ -3,7 +3,7 @@ using NexusDesktop.Colony.World;
 namespace NexusDesktop.Colony.Agents;
 
 /// <summary>What an ant wants to do with its jaws. The world decides whether it can.</summary>
-public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack }
+public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack, Draw, GiveSip, PutWaterDown }
 
 /// <summary>
 /// The hand-written ants: they decide by simple rules, from what they sense and nothing else. They show that the world
@@ -29,6 +29,7 @@ public static class RuleAnts
         bool trusts = tick >= a.IgnoresUntil;
 
         if (a.Carries is Load.SugarBite or Load.ProteinBite) return Tend(ref a, s, tick);
+        if (a.Carries == Load.Water) return BringWater(ref a, s, tick);
         if (a.Carries != Load.None)
         {
             Start(ref a, Behaviour.Forage, tick);
@@ -45,6 +46,7 @@ public static class RuleAnts
 
         if (GoesToEat(ref a, s, tick, out var bite)) return bite;
         if (a.Behaviour is Behaviour.Eat) Start(ref a, s.Underground ? Behaviour.Rest : Behaviour.Forage, tick);
+        if (GoesForWater(ref a, s, tick, out var sip)) return sip;
         if (a.Behaviour is Behaviour.Tend || (a.Behaviour is Behaviour.Rest && WantsToTend(ref a, s)))
         {
             var care = Tend(ref a, s, tick);
@@ -177,6 +179,85 @@ public static class RuleAnts
         return true;
     }
 
+    /// <summary>The chance per decision that an ant goes for water when all around it are thirsty.</summary>
+    const float FetchesFor = 0.0006f;
+
+    /// <summary>
+    /// A dry ant goes to drink, and now and then one goes that notices thirst around it. By the water trail if there is
+    /// one, else it looks about. Workers and majors bring a droplet back.
+    /// </summary>
+    static bool GoesForWater(ref Ant a, in Senses s, long tick, out AntAct act)
+    {
+        act = AntAct.None;
+        ref readonly var trail = ref s.Scents[(int)FieldId.WaterTrail];
+        if (a.Behaviour != Behaviour.FetchWater)
+        {
+            if (tick < a.NoWaterUntil || a.Target != 0) return false;
+            bool self = a.Water < Life.ThirstyBelow(a);
+            if (!self && (a.Behaviour != Behaviour.Rest || a.Caste == Caste.Soldier || s.ThirstNear <= 0
+                || a.Rng.NextFloat() >= FetchesFor * s.ThirstNear * (0.4f + 1.2f * a.AgeShare))) return false;
+            Start(ref a, Behaviour.FetchWater, tick);
+            a.Tends = 0;
+            Because(ref a, self ? Reason.IsThirsty : Reason.NoticesThirst, Cue.None, self ? a.Water : s.ThirstNear);
+            return true;
+        }
+        if (s.Water.Id != 0)
+        {
+            Motor.GoTo(ref a, s.Water);
+            Because(ref a, Reason.GoesToWater, Cue.None, s.Water.Distance);
+            if (s.Water.Distance <= WaterDish.Half * 0.7f) act = AntAct.Draw;
+            else if (tick - a.BehaviourTick > 240 * Second) Start(ref a, Behaviour.Rest, tick);
+            return true;
+        }
+        if (tick - a.BehaviourTick > (120 + 180 * a.Eagerness) * Second)
+        {
+            a.NoWaterUntil = tick + 420 * Second;                         // there is food to be found too
+            Start(ref a, Behaviour.Rest, tick);
+            Because(ref a, Reason.FindsNoWater, Cue.None, a.Water);
+            return true;
+        }
+        if (tick >= a.IgnoresUntil && trail.Level > 0.03f)
+        {
+            Motor.Follow(ref a, trail, 0.85f);
+            Because(ref a, Reason.FollowsWaterTrail, Cue.None, trail.Level);
+            // where it is strongest there is no water: the dish is empty or gone
+            if (!Progresses(ref a, trail, tick) && tick - a.BestTick > 6 * Second) { a.IgnoresUntil = tick + (s.Underground ? 8 : 60) * Second; a.Best = 0; a.BestTick = a.IgnoresUntil; }
+            return true;
+        }
+        if (s.Underground) Motor.Follow(ref a, s.Air, 0.6f);
+        else if (tick - a.BehaviourTick < 60 * Second) Motor.Follow(ref a, s.Scents[(int)FieldId.Home], 0.12f, away: true);
+        else Motor.Explore(ref a, 0.6f);
+        Because(ref a, Reason.LooksForWater, s.Underground ? Cue.FreshAir : Cue.None);
+        return true;
+    }
+
+    /// <summary>Home with it, and a sip for everybody thirsty near the queen, starting with her, until it is gone.</summary>
+    static AntAct BringWater(ref Ant a, in Senses s, long tick)
+    {
+        Start(ref a, Behaviour.BringWater, tick);
+        if (!s.AtHome)
+        {
+            Because(ref a, Reason.BringsWater, GoHome(ref a, s, 0.85f, tick));
+            a.BehaviourTick = tick;
+            return AntAct.None;
+        }
+        if (s.Thirsty.Id != 0)
+        {
+            Motor.GoTo(ref a, s.Thirsty);
+            Because(ref a, Reason.SharesWater, Cue.None, a.Sips);
+            if (s.Thirsty.Distance > 1.4f) return AntAct.None;
+            a.BehaviourTick = tick;
+            // the last of it went at once: there must be more who are thirsty
+            if (a.Sips <= 1) Start(ref a, s.ThirstNear > 0 ? Behaviour.FetchWater : Behaviour.Rest, tick);
+            return AntAct.GiveSip;
+        }
+        Because(ref a, Reason.LooksForThirsty, GoHome(ref a, s, 0.5f, tick), a.Sips);
+        if (tick - a.BehaviourTick < 15 * Second) return AntAct.None;
+        Start(ref a, Behaviour.Rest, tick);
+        Because(ref a, Reason.PutsWaterDown);
+        return AntAct.PutWaterDown;
+    }
+
     /// <summary>Somebody needs feeding and there is something to feed them with. The young see to that far more readily.</summary>
     static bool WantsToTend(ref Ant a, in Senses s)
     {
@@ -228,6 +309,7 @@ public static class RuleAnts
     {
         if (GoesToEat(ref a, s, tick, out var bite)) return bite;
         if (a.Behaviour is Behaviour.Eat) Start(ref a, Behaviour.Rest, tick);
+        if (GoesForWater(ref a, s, tick, out var sip)) return sip;
         bool resting = a.Behaviour == Behaviour.Rest;
         if (a.Rng.NextFloat() < (resting ? 1 / 100f : 1 / 400f)) Start(ref a, resting ? Behaviour.Explore : Behaviour.Rest, tick);
         if (a.Behaviour != Behaviour.Rest) { Motor.Explore(ref a); Because(ref a, Reason.Patrols); }

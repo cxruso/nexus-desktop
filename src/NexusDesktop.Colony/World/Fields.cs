@@ -29,6 +29,7 @@ public enum FieldId
     Temperature = 7,
     /// <summary>0..1. In a soil cell this is how damp the soil is.</summary>
     Humidity = 8,
+    WaterTrail = 9,
 }
 
 /// <summary>
@@ -53,6 +54,7 @@ public readonly record struct FieldRule(float Spread, float HalfLife, bool Clima
         new(0.25f, 300, false),   // Waste
         new(0.12f, 600, true),    // Temperature
         new(0.08f, 900, true),    // Humidity
+        new(0, 1800, false),      // WaterTrail: water stays where it is, and an empty dish is worth another look
     };
 
     public static int Count => Rules.Length;

@@ -20,11 +20,11 @@ public readonly record struct FoodSense(long Id, float X, float Y, float Distanc
     public float NextY { get; init; }
 }
 
-/// <summary>One <see cref="Scent"/> per scent field, indexed by <see cref="FieldId"/>.</summary>
+/// <summary>One <see cref="Scent"/> per scent field, indexed by <see cref="FieldId"/>; nothing for the climate fields.</summary>
 [InlineArray(Count)]
 public struct Scents
 {
-    public const int Count = (int)FieldId.Waste + 1;
+    public const int Count = (int)FieldId.WaterTrail + 1;
     Scent _first;
 }
 
@@ -66,6 +66,12 @@ public struct Senses
     public readonly FoodSense Meal => Underground ? SugarPile : Food.Kind == FoodKind.Sugar ? Food : default;
     /// <summary>The nearest hungry larva nobody else is seeing to, and a hungry queen with what she needs and could be brought. Id 0: none.</summary>
     public FoodSense Larva, Queen;
+    /// <summary>A dish with water in it. The kind means nothing here.</summary>
+    public FoodSense Water;
+    /// <summary>The nearest who would take a sip, the queen before all others. Only for an ant with water; an ant's id, or minus a larva's.</summary>
+    public FoodSense Thirsty;
+    /// <summary>0..1: how many of the ants around it are thirsty; 1 if the queen is, or five larvae.</summary>
+    public float ThirstNear;
 
     /// <summary>In the nest, where the queen is smelled.</summary>
     public readonly bool AtHome => Underground && Scents[(int)FieldId.BroodQueen].Level > 0.1f;
@@ -74,7 +80,7 @@ public struct Senses
     {
         var s = new Senses();
         ulong reach = e.Reachable((int)a.X, (int)a.Y);
-        for (int f = 0; f < Scents.Count; f++) if (e.HasAny((FieldId)f)) s.Scents[f] = Smell(e.Field((FieldId)f), e.Width, a, reach);
+        for (int f = 0; f < Scents.Count; f++) if (!FieldRule.Of((FieldId)f).Climate && e.HasAny((FieldId)f)) s.Scents[f] = Smell(e.Field((FieldId)f), e.Width, a, reach);
         if (e.MaterialAt((int)a.X, (int)a.Y) != Material.Dug) s.Air = new(1, 0, 0);
         else
         {
@@ -95,6 +101,37 @@ public struct Senses
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) s.SoilNear |= e.MaterialAt(x + dx, y + dy) == Material.Soil;
         if (around == null) return s;
+        if (around.Thirsty.Count > 0 && s.AntsNear > 0)
+        {
+            int dry = 0;
+            foreach (int i in near[..(s.AntsNear + 1)]) if (i < around.Dry.Count) dry += around.Dry[i];
+            s.ThirstNear = Math.Min(1, dry / (float)s.AntsNear);
+        }
+        // the larvae, noticed by whoever has time for them; five of them are as urgent as it gets
+        if (s.Underground && a.Behaviour == Behaviour.Rest)
+        {
+            int larvae = 0;
+            foreach (var t in around.Thirsty)
+                if (t.Id < 0 && t.Enclosure == a.Enclosure && MathF.Abs(t.X - a.X) <= Reach && MathF.Abs(t.Y - a.Y) <= Reach) larvae++;
+            s.ThirstNear = Math.Max(s.ThirstNear, Math.Min(1, larvae / 5f));
+        }
+        foreach (var d in around.Dishes)
+        {
+            float far = MathF.Sqrt((d.X - a.X) * (d.X - a.X) + (d.Y - a.Y) * (d.Y - a.Y));
+            if (d.Enclosure == a.Enclosure && d.Sips >= 1 && far <= FoodReach && (s.Water.Id == 0 || far < s.Water.Distance)
+                && OnFoot(a, e, d.X, d.Y, ref far) && far <= 2 * FoodReach) s.Water = Way(a, e, new(d.Id, d.X, d.Y, far), reach);
+        }
+        if (a.Carries == Load.Water && s.Underground)
+        {
+            foreach (var (id, enclosure, tx, ty, queen) in around.Thirsty)
+            {
+                float far = MathF.Sqrt((tx - a.X) * (tx - a.X) + (ty - a.Y) * (ty - a.Y));
+                if (enclosure != a.Enclosure || id == a.Id || far > NestReach || (!queen && s.Thirsty.Id != 0 && far >= s.Thirsty.Distance) || !OnFoot(a, e, tx, ty, ref far)) continue;
+                s.Thirsty = new(id, tx, ty, far);
+                if (queen) break;
+            }
+            s.Thirsty = Way(a, e, s.Thirsty, reach);
+        }
 
         bool chosen = false;
         foreach (var f in around.Food)

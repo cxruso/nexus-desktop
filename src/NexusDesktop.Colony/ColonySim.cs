@@ -103,6 +103,7 @@ public sealed partial class ColonySim
         }
 
         DropFood();
+        DropDishes();
         BuryTheDead();
 
         Tick++;
@@ -165,7 +166,7 @@ public sealed partial class ColonySim
             // also with time, and faster than the trail itself fades: or an ant looking about for a place to unload would
             // mark the nest stronger than the way to the food
             a.FoodMark *= FoodMarkFades;
-            e.TopUp(FieldId.FoodTrail, a.X, a.Y, a.FoodMark);
+            e.TopUp(a.Carries == Load.Water ? FieldId.WaterTrail : FieldId.FoodTrail, a.X, a.Y, a.FoodMark);
         }
         if (a.Caste == Caste.Queen) e.TopUp(FieldId.BroodQueen, a.X, a.Y, FullMark);
     }
@@ -229,6 +230,19 @@ public sealed partial class ColonySim
                 _food[pile] = _food[pile] with { Loads = _food[pile].Loads + f.Loads - whole, Eaten = eaten - whole * Life.BitesPerLoad };
                 _food.RemoveAt(i--);
             }
+        }
+    }
+
+    /// <summary>A dish always stands on something.</summary>
+    void DropDishes()
+    {
+        for (int i = 0; i < _dishes.Count; i++)
+        {
+            var d = _dishes[i];
+            var e = FindEnclosure(d.Enclosure)!;
+            float y = d.Y;
+            while (e.IsOpen(d.X, y + 1)) y++;
+            if (y != d.Y) _dishes[i] = d with { Y = y };
         }
     }
 
@@ -297,9 +311,26 @@ public sealed partial class ColonySim
                     var own = Rng.For(Seed, -1_000 - a.Id);
                     a.AgeHours = (c.Caste == Caste.Queen ? 0.02 : 0.75) * own.NextFloat() * a.LifeHours;
                     a.Energy = own.Range(0.6f, 1);
+                    a.Water = own.Range(0.6f, 1);
                     _ants.Add(a);
                 }
                 return null;
+
+            case AddDish c:
+                if (FindEnclosure(c.Enclosure) is not { } watered) return NoEnclosure(c.Enclosure);
+                if (!watered.IsOpen(c.X, c.Y)) return "a dish needs an open cell";
+                if (_dishes.Count >= MaxDishes) return $"there are already {MaxDishes} dishes";
+                _dishes.Add(new WaterDish(NextDishId++, c.Enclosure, c.X, c.Y, WaterDish.Full));
+                return null;
+
+            case FillDish c:
+                int full = _dishes.FindIndex(d => d.Id == c.Dish);
+                if (full < 0) return $"there is no dish {c.Dish}";
+                _dishes[full] = _dishes[full] with { Sips = WaterDish.Full };
+                return null;
+
+            case RemoveDish c:
+                return _dishes.RemoveAll(d => d.Id == c.Dish) > 0 ? null : $"there is no dish {c.Dish}";
 
             case SetPace c:
                 if (c.Pace is not (>= 0 and <= MaxPace)) return $"the pace is 0 to {MaxPace}";
@@ -324,7 +355,7 @@ public sealed partial class ColonySim
         a.HomeX = a.X; a.HomeY = a.Y;
         a.Eagerness = a.Rng.NextFloat();
         a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick;
-        a.Health = a.Energy = 1;
+        a.Health = a.Energy = a.Water = 1;
         a.Protein = caste == Caste.Queen ? 1 : 0;
         a.LifeHours = Life.Lifespan(caste) * (0.75 + 0.5 * Rng.For(Seed, -1_000_000_000 - a.Id).NextFloat());
         return a;
@@ -341,6 +372,7 @@ public sealed partial class ColonySim
             foreach (var f in _food) if (f.Enclosure == e.Id) occupied.Add(((int)f.X, (int)f.Y));
             foreach (ref readonly var b in Brood) if (b.Enclosure == e.Id) occupied.Add(((int)b.X, (int)b.Y));
             foreach (var d in _corpses) if (d.Enclosure == e.Id) occupied.Add(((int)d.X, (int)d.Y));
+            foreach (var d in _dishes) if (d.Enclosure == e.Id) occupied.Add(((int)d.X, (int)d.Y));
         }
         // clipped to the grid first, in long, so a huge rectangle neither overflows nor takes for ever
         long x0 = Math.Max(0, c.X), x1 = Math.Min(e.Width, (long)c.X + c.Width), y0 = Math.Max(0, c.Y), y1 = Math.Min(e.Height, (long)c.Y + c.Height);

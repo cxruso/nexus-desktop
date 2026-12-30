@@ -5,7 +5,7 @@ namespace NexusDesktop.Colony.Needs;
 /// <summary>Everything the colony has to notice and react to.</summary>
 public enum ColonyNeed
 {
-    HungryBrood, ColonyShortOfFood, FoodSourceFound, NestTooSmall, DiggingUnderway, Threat, BroodClimateWrong, QueenLocation, WasteBuildUp,
+    HungryBrood, ColonyShortOfFood, FoodSourceFound, NestTooSmall, DiggingUnderway, Threat, BroodClimateWrong, QueenLocation, WasteBuildUp, Thirst, WaterFound,
 }
 
 /// <summary>
@@ -16,6 +16,7 @@ public enum AntInput
 {
     FoodTrailLevel, FoodTrailGradient, DiggingLevel, DiggingGradient, AlarmLevel, AlarmGradient, BroodQueenLevel, BroodQueenGradient,
     WasteLevel, WasteGradient, Temperature, Humidity, Light, Crowding, FoodNearby, HostileScentNearby, HungryBroodNearby, UnloadSpeed,
+    ThirstNearby, WaterNearby, WaterTrailLevel, WaterTrailGradient,
 }
 
 public enum NeedStatus { Idea, Implemented, Tested }
@@ -52,6 +53,10 @@ public static class ColonyNeeds
             new[] { FieldId.BroodQueen }, new[] { AntInput.BroodQueenLevel, AntInput.BroodQueenGradient }, NeedStatus.Tested),
         new(ColonyNeed.WasteBuildUp, "waste smells", "ants nearby",
             new[] { FieldId.Waste }, new[] { AntInput.WasteLevel, AntInput.WasteGradient }, NeedStatus.Idea),
+        new(ColonyNeed.Thirst, "its own dryness, and nestmates, larvae or the queen that would take a sip", "everybody, and ants in the nest",
+            new FieldId[0], new[] { AntInput.ThirstNearby }, NeedStatus.Tested),
+        new(ColonyNeed.WaterFound, "the smell of water, and a trail that lasts", "anyone near it or crossing the trail",
+            new[] { FieldId.WaterTrail }, new[] { AntInput.WaterNearby, AntInput.WaterTrailLevel, AntInput.WaterTrailGradient }, NeedStatus.Tested),
     };
 
     /// <summary>What is wrong with a list of needs; empty when every need can be noticed.</summary>

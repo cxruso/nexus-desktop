@@ -13,6 +13,7 @@ public sealed partial class ColonySim
     readonly List<Brood> _brood = new();
     readonly List<Corpse> _corpses = new();
     readonly Surroundings _around = new();
+    readonly List<WaterDish> _dishes = new();
     readonly SortedDictionary<int, Nature> _nature = new();
     Rng _world;
     Tally _tally;
@@ -27,11 +28,15 @@ public sealed partial class ColonySim
     public IReadOnlyList<Corpse> Corpses => _corpses;
     public Tally Tally => _tally;
     public IReadOnlyDictionary<int, Nature> Nature => _nature;
+    public IReadOnlyList<WaterDish> Dishes => _dishes;
     internal long NextBroodId { get; private set; } = 1;
+    internal long NextDishId { get; private set; } = 1;
+    public const int MaxDishes = 100;
     internal Rng World => _world;
 
-    internal void LoadLife(float pace, long nextBrood, Rng world, Tally tally, IEnumerable<Brood> brood, IEnumerable<Corpse> corpses, IEnumerable<KeyValuePair<int, Nature>> nature)
+    internal void LoadLife(float pace, long nextBrood, Rng world, Tally tally, IEnumerable<Brood> brood, IEnumerable<Corpse> corpses, IEnumerable<KeyValuePair<int, Nature>> nature, long nextDish, IEnumerable<WaterDish> dishes)
     {
+        NextDishId = nextDish; _dishes.AddRange(dishes);
         Pace = pace; NextBroodId = nextBrood; _world = world; _tally = tally;
         _brood.AddRange(brood); _corpses.AddRange(corpses);
         foreach (var (id, n) in nature) _nature[id] = n;
@@ -41,10 +46,17 @@ public sealed partial class ColonySim
     void LookAround()
     {
         _around.Clear();
-        _around.Food = _food;
-        foreach (ref readonly var b in Brood) if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
+        _around.Food = _food; _around.Dishes = _dishes;
+        foreach (ref readonly var b in Brood)
+        {
+            if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
+            if (b.Thirsty) _around.Thirsty.Add((-b.Id, b.Enclosure, b.X, b.Y, false));
+        }
         foreach (ref readonly var a in Ants)
         {
+            bool dry = a.Water < Life.TakesWaterBelow;
+            if (dry) _around.Thirsty.Add((a.Id, a.Enclosure, a.X, a.Y, a.Caste == Caste.Queen));
+            _around.Dry.Add((byte)(!dry ? 0 : a.Caste == Caste.Queen ? 100 : 1));
             if (a.Target != 0) CollectionsMarshal.GetValueRefOrAddDefault(_around.Claims, a.Target, out _)++;
             if (a.Tends != 0) CollectionsMarshal.GetValueRefOrAddDefault(_around.Tended, a.Tends, out _)++;
             if (a.Caste != Caste.Queen) continue;
@@ -102,6 +114,43 @@ public sealed partial class ColonySim
                 a.Tends = 0;
                 return true;
 
+            case AntAct.Draw:
+                for (int i = 0; i < _dishes.Count; i++)
+                {
+                    var d = _dishes[i];
+                    if (d.Id != s.Water.Id || d.Sips < 1) continue;
+                    float drinks = Math.Min(d.Sips, (1 - a.Water) / Life.SipFillsAnt);
+                    a.Water = Math.Min(1, a.Water + drinks * Life.SipFillsAnt);
+                    float left = d.Sips - drinks;
+                    if (left >= Life.SipsPerDroplet && a.Caste is Caste.Worker or Caste.Major)
+                    {
+                        left -= Life.SipsPerDroplet;
+                        a.Carries = Load.Water; a.Sips = Life.SipsPerDroplet; a.FoodMark = a.FoundMark = FullMark;
+                    }
+                    else a.Behaviour = Behaviour.Rest;
+                    _dishes[i] = d with { Sips = left };
+                    break;
+                }
+                return true;
+
+            case AntAct.GiveSip:
+                if (a.Carries != Load.Water) return true;
+                bool given = false;
+                if (s.Thirsty.Id > 0)
+                {
+                    foreach (ref var other in CollectionsMarshal.AsSpan(_ants))
+                        if (other.Id == s.Thirsty.Id && Near(a, other.Enclosure, other.X, other.Y)) { other.Water = Math.Min(1, other.Water + Life.SipFillsAnt); given = true; }
+                }
+                else
+                    foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
+                        if (b.Id == -s.Thirsty.Id && Near(a, b.Enclosure, b.X, b.Y)) { b.Water = 1; given = true; }
+                if (given && --a.Sips == 0) a.Carries = Load.None;
+                return true;
+
+            case AntAct.PutWaterDown:
+                if (a.Carries == Load.Water) { a.Carries = Load.None; a.Sips = 0; }
+                return true;
+
             default: return false;
         }
     }
@@ -129,12 +178,14 @@ public sealed partial class ColonySim
         a.AgeHours += hours;
         double full = a.Caste == Caste.Queen ? Life.QueenHours : a.Speed > 0.5f ? Life.WalkingHours : Life.RestingHours;
         a.Energy = (float)Math.Max(0, a.Energy - hours / full);
-        a.Health = (float)Math.Min(1, a.Health + (a.Energy > 0 ? hours : -hours) / Life.WeakeningHours);
+        a.Water = (float)Math.Max(0, a.Water - hours / (a.Caste == Caste.Queen ? Life.QueenDryHours : Life.DryHours));
+        if (a.Water <= 0) a.WantSpeed *= Life.DrySpeed;
+        a.Health = (float)Math.Min(1, a.Health + (a.Energy <= 0 ? -hours / Life.WeakeningHours : a.Water <= 0 ? -hours / Life.DiesOfThirstHours : hours / Life.WeakeningHours));
         if (a.AgeHours >= a.LifeHours) { a.Health = 0; a.Thought = new(Reason.DiedOld, Cue.None, (float)a.AgeHours); }
-        else if (a.Health <= 0) { a.Health = 0; a.Thought = new(Reason.Starved, Cue.None, (float)a.AgeHours); }
+        else if (a.Health <= 0) { a.Health = 0; a.Thought = new(a.Energy <= 0 ? Reason.Starved : Reason.DiedOfThirst, Cue.None, (float)a.AgeHours); }
         if (a.Health <= 0) { _someoneDied = true; return; }
 
-        if (a.Caste != Caste.Queen || a.Protein < Life.EggProtein || a.Energy < 0.2f || _brood.Count >= MaxBrood) return;
+        if (a.Caste != Caste.Queen || a.Protein < Life.EggProtein || a.Energy < 0.2f || a.Water <= 0 || _brood.Count >= MaxBrood) return;
         // she lays less when larvae around her go hungry, and nothing when a third do: more mouths would only make it worse
         int larvae = 0, hungry = 0;
         foreach (ref readonly var b in Brood)
@@ -167,7 +218,8 @@ public sealed partial class ColonySim
             if (b.Stage == Stage.Larva) { b.Fed = (float)Math.Max(0, b.Fed - hours / Life.LarvaFullHours); bad |= b.Fed <= 0; }
             b.Suffers = bad ? b.Suffers + hours : 0;
             if (b.Suffers > Life.StarvesAfter) { _brood.RemoveAt(i--); _tally.BroodLost++; continue; }
-            if (bad) continue;
+            if (b.Stage == Stage.Larva) b.Water = (float)Math.Max(0, b.Water - hours / Life.LarvaDryHours);
+            if (bad || (b.Stage == Stage.Larva && b.Water <= 0)) continue;
             b.Grown += hours * warmth / (b.Stage == Stage.Egg ? Life.EggHours : b.Stage == Stage.Larva ? Life.LarvaHours : Life.PupaHours);
             if (b.Grown < 1) continue;
             if (b.Stage == Stage.Pupa)
@@ -179,7 +231,7 @@ public sealed partial class ColonySim
                 continue;
             }
             b.Stage++; b.Grown = 0;
-            if (b.Stage == Stage.Larva) b.Fed = 0.6f;
+            if (b.Stage == Stage.Larva) { b.Fed = 0.6f; b.Water = 1; }
         }
 
         for (int i = 0; i < _corpses.Count; i++)
@@ -245,7 +297,7 @@ public sealed partial class ColonySim
             var a = _ants[i];
             if (a.Health > 0) continue;
             Journal?.NoteDeath(a, Tick);
-            if (a.Thought.Reason == Reason.Starved) _tally.Starved++; else _tally.DiedOld++;
+            if (a.Thought.Reason == Reason.Starved) _tally.Starved++; else if (a.Thought.Reason == Reason.DiedOfThirst) _tally.DiedOfThirst++; else _tally.DiedOld++;
             if (_corpses.Count < MaxCorpses) _corpses.Add(new Corpse { AntId = a.Id, Enclosure = a.Enclosure, X = a.X, Y = a.Y, Caste = a.Caste });
             // what it carried is there for others
             if (a.Carries is Load.Sugar or Load.Protein && _food.Count < MaxFoodItems)
@@ -265,8 +317,13 @@ public sealed class Surroundings
     /// <summary>Larva id, or minus a queen's id: how many ants are on their way to feed it.</summary>
     public readonly Dictionary<long, int> Tended = new();
     public readonly List<(long Id, int Enclosure, float X, float Y)> HungryLarvae = new();
+    public IReadOnlyList<WaterDish> Dishes = Array.Empty<WaterDish>();
+    /// <summary>Everybody who would take a sip: an ant's id, or minus a larva's.</summary>
+    public readonly List<(long Id, int Enclosure, float X, float Y, bool Queen)> Thirsty = new();
+    /// <summary>Per ant, in the order of the ants: 1 if it is thirsty, 100 for a queen.</summary>
+    public readonly List<byte> Dry = new();
     /// <summary>Twice if she needs both.</summary>
     public readonly List<(long Id, int Enclosure, float X, float Y, FoodKind Needs)> HungryQueens = new();
 
-    public void Clear() { Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); }
+    public void Clear() { Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear(); }
 }

@@ -27,5 +27,10 @@ public sealed record SetPace(float Pace) : ColonyCommand;
 /// <summary>What an enclosure gives by itself.</summary>
 public sealed record SetNature(int Enclosure, Nature Nature) : ColonyCommand;
 
+/// <summary>A full dish of water, on the ground below that point.</summary>
+public sealed record AddDish(int Enclosure, float X, float Y) : ColonyCommand;
+public sealed record FillDish(long Dish) : ColonyCommand;
+public sealed record RemoveDish(long Dish) : ColonyCommand;
+
 /// <summary>A command and the tick it was applied in.</summary>
 public readonly record struct LoggedCommand(long Tick, ColonyCommand Command);

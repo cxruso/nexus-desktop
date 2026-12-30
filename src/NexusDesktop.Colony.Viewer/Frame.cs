@@ -36,6 +36,7 @@ static class Frame
             Enclosures = c.Enclosures.Select(x => x.Id), Enclosure = e.Id, e.Width, e.Height, e.Climate, Ants = count,
             Field = light ? show : field?.ToString(), Low = low, High = high,
             Food = c.Food.Where(x => x.Enclosure == e.Id).Select(x => new { x.Id, x.X, x.Y, Kind = x.Kind.ToString(), x.Loads, x.Stored }),
+            Dishes = c.Dishes.Where(x => x.Enclosure == e.Id).Select(x => new { x.Id, x.X, x.Y, Level = Round(x.Sips / WaterDish.Full) }),
             // x, y, stage, how far it is (0..1), whether it is hungry
             Brood = c.Brood.ToArray().Where(x => x.Enclosure == e.Id).Select(x => new[] { Round(x.X), Round(x.Y), (int)x.Stage, Round((float)x.Grown), x.Hungry ? 1 : 0 }),
             Dead = c.Corpses.Where(x => x.Enclosure == e.Id).Select(x => new[] { Round(x.X), Round(x.Y), (int)x.Caste }),
@@ -87,22 +88,22 @@ static class Frame
             var e = c.FindEnclosure(a.Enclosure)!;
             var s = c.SensesOf(id)!.Value;
             var scents = new Dictionary<string, object>();
-            for (int f = 0; f < Scents.Count; f++) scents[((FieldId)f).ToString()] = new { s.Scents[f].Level, s.Scents[f].Slope, s.Scents[f].Uphill };
+            for (int f = 0; f < Scents.Count; f++) if (!FieldRule.Of((FieldId)f).Climate) scents[((FieldId)f).ToString()] = new { s.Scents[f].Level, s.Scents[f].Slope, s.Scents[f].Uphill };
             var (what, why) = a.Thought.Explain();
             return new
             {
                 What = what, Why = why,
                 Before = c.Journal!.Of(id).Select(j => { var (w, y) = j.Thought.Explain(); return new { j.Tick, What = w, Why = y, j.X, j.Y }; }),
-                a.Id, a.AgeHours, a.LifeHours, a.Energy, a.Health, Protein = a.Caste == Caste.Queen ? a.Protein : (float?)null, Caste = a.Caste.ToString(), a.Enclosure, a.X, a.Y, a.Heading, a.Speed,
+                a.Id, a.AgeHours, a.LifeHours, a.Energy, a.Water, a.Health, Protein = a.Caste == Caste.Queen ? a.Protein : (float?)null, Caste = a.Caste.ToString(), a.Enclosure, a.X, a.Y, a.Heading, a.Speed,
                 Behaviour = a.Behaviour.ToString(), BehaviourSeconds = (c.Tick - a.BehaviourTick) * (double)ColonyClock.TickSeconds,
                 a.WantHeading, Falling = !e.CanStand(a.X, a.Y),
-                Carries = a.Carries.ToString(), Cutting = a.BusyUntil != 0, a.Eagerness, FoodNear = s.Food.Id != 0,
+                Carries = a.Carries.ToString(), a.Sips, Cutting = a.BusyUntil != 0, a.Eagerness, FoodNear = s.Food.Id != 0, WaterNear = s.Water.Id != 0, s.ThirstNear,
                 s.AntsNear, s.Crowding, s.Temperature, s.Humidity, s.Light, s.Underground, s.SoilNear, Scents = scents,
             };
         }
         // an ant that has died while it was looked at: how it ended, and what it did before that
         var past = id == 0 ? [] : c.Journal!.Of(id).ToArray();
-        if (past.Length > 0 && past[^1].Thought.Reason is Reason.DiedOld or Reason.Starved)
+        if (past.Length > 0 && past[^1].Thought.Reason is Reason.DiedOld or Reason.Starved or Reason.DiedOfThirst)
         {
             var (what, why) = past[^1].Thought.Explain();
             return new

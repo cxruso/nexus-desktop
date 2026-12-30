@@ -3,12 +3,15 @@ using NexusDesktop.Colony.Agents;
 namespace NexusDesktop.Colony.World;
 
 /// <summary>
-/// The colony's headquarters: soil with a founding nest, a grassy top, a small jungle tree, a fallen log and a stone.
+/// The colony's headquarters: soil with a founding nest, a grassy top, a small jungle tree, a fallen log, a stone and
+/// a water dish.
 /// Only the shapes that ants can climb: how it looks in the room is for the models that go over them.
 /// </summary>
 public static class Terrarium
 {
     public const int Width = 256, Height = 192;
+    /// <summary>The column the water dish stands in.</summary>
+    public const int Dish = 144;
     const int Box = 1;
 
     /// <summary>The commands for a new colony; they expect to be its first.</summary>
@@ -50,6 +53,7 @@ public static class Terrarium
             if (x is > 112 and < 133 or > 64 and < 102 or > 20 and < 48 or > 178 and < 198) continue;
             float lean = rng.Range(-0.35f, 0.35f);
             int tall = (int)rng.Range(4, 12), root = Ground((int)x);
+            if (MathF.Abs(x - Dish) < 11) continue;                      // where the dish stands
             for (int i = 0; i < tall; i++)
             {
                 // where it leans over, both cells: ants can't step across a corner
@@ -57,6 +61,9 @@ public static class Terrarium
                 yield return Cells(Math.Min(here, next), root - 1 - i, 1 + Math.Abs(next - here), 1, Material.Leaf);
             }
         }
+
+        // the water dish
+        yield return new AddDish(Box, Dish + 0.5f, 90.5f);
 
         // the founding nest
         yield return Cells(120, 90, 5, 62, Material.Open);
