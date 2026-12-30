@@ -15,14 +15,14 @@ public static class RuleAnts
     /// <summary>The chance per decision that the most eager ant sets out: to scout, and at the strongest call for help.</summary>
     const float ScoutsOut = 0.0003f, Recruits = 0.008f;
 
-    public static AntAct Decide(ref Ant a, in Senses s, long tick) => a.Caste switch
+    public static AntAct Decide(ref Ant a, in Senses s, long tick, Temperament t) => a.Caste switch
     {
         Caste.Queen => Queen(ref a, s, tick),
-        Caste.Soldier => Soldier(ref a, s, tick),
-        _ => Worker(ref a, s, tick),
+        Caste.Soldier => Soldier(ref a, s, tick, t),
+        _ => Worker(ref a, s, tick, t),
     };
 
-    static AntAct Worker(ref Ant a, in Senses s, long tick)
+    static AntAct Worker(ref Ant a, in Senses s, long tick, Temperament t)
     {
         ref readonly var trail = ref s.Scents[(int)FieldId.FoodTrail];
         ref readonly var home = ref s.Scents[(int)FieldId.Home];
@@ -49,18 +49,18 @@ public static class RuleAnts
 
         if (GoesToEat(ref a, s, tick, out var bite)) return bite;
         if (a.Behaviour is Behaviour.Eat) Start(ref a, s.Underground ? Behaviour.Rest : Behaviour.Forage, tick);
-        if (GoesForWater(ref a, s, tick, out var sip)) return sip;
-        if (a.Behaviour is Behaviour.Tend || (a.Behaviour is Behaviour.Rest && WantsToTend(ref a, s)))
+        if (GoesForWater(ref a, s, tick, t, out var sip)) return sip;
+        if (a.Behaviour is Behaviour.Tend || (a.Behaviour is Behaviour.Rest && WantsToTend(ref a, s, t)))
         {
             var care = Tend(ref a, s, tick);
             if (a.Behaviour is Behaviour.Tend) return care;
         }
 
-        if (Tidies(ref a, s, tick, out var tidy)) return tidy;
-        if (a.Caste == Caste.Major && StandsGuard(ref a, s, tick)) return AntAct.None;
-        if (a.Behaviour is Behaviour.Dig || (a.Behaviour is Behaviour.Rest && WantsToDig(ref a, s, tick))) return Dig(ref a, s, tick);
+        if (Tidies(ref a, s, tick, t, out var tidy)) return tidy;
+        if (a.Caste == Caste.Major && StandsGuard(ref a, s, tick, t)) return AntAct.None;
+        if (a.Behaviour is Behaviour.Dig || (a.Behaviour is Behaviour.Rest && WantsToDig(ref a, s, tick, t))) return Dig(ref a, s, tick);
 
-        if (Everyday(ref a, s, tick, out var habit)) return habit;
+        if (Everyday(ref a, s, tick, t, out var habit)) return habit;
 
         if (a.Behaviour != Behaviour.Rest && s.Food.Id != 0 && trusts)
         {
@@ -98,10 +98,11 @@ public static class RuleAnts
                 // the older the more it goes out; few scouts while there is plenty of both in store, many when it is hungry itself or smells
                 // a hungry larva, and there is nothing to be had
                 float eager = (0.1f + 0.9f * a.Eagerness * a.Eagerness) * (0.4f + 1.2f * a.AgeShare), luck = a.Rng.NextFloat() / eager;
-                float scouts = ScoutsOut * (0.1f + (s.SugarStored < Plenty ? 0.35f : 0) + (s.ProteinStored < Plenty ? 0.15f : 0))
+                float plenty = Plenty * t.Of(a.Id, Trait.Hoarding);
+                float scouts = ScoutsOut * t.Of(a.Id, Trait.Scouting) * (0.1f + (s.SugarStored < plenty ? 0.35f : 0) + (s.ProteinStored < plenty ? 0.15f : 0))
                     * (a.Energy < Life.HungryBelow(a) && s.SugarPile.Id == 0 ? 30 : s.Larva.Id != 0 && s.ProteinPile.Id == 0 ? 10 : 1);
                 if (tick < a.TiredUntil && a.Energy >= Life.HungryBelow(a)) scouts = 0;
-                float recruited = Recruits * s.Scents[(int)FieldId.Recruitment].Level;
+                float recruited = Recruits * t.Of(a.Id, Trait.Recruiting) * s.Scents[(int)FieldId.Recruitment].Level;
                 float call = s.Scents[(int)FieldId.Recruitment].Level;
                 Because(ref a, Reason.Rests, Cue.None, PerMinute(eager * (scouts + recruited)), call);
                 if (luck < scouts + recruited)
@@ -132,7 +133,7 @@ public static class RuleAnts
         if (trusts && !a.Scouts && trail.Level > joins) { Start(ref a, Behaviour.FollowTrail, tick); Because(ref a, Reason.PicksUpTrail, Cue.None, trail.Level, joins); return AntAct.None; }
         // where a trail led to nothing it looks about for a bit and then goes home, rather than add to a crowd out there
         bool searched = !trusts && !s.Underground && a.IgnoresUntil - tick < (90 - 20) * Second;
-        if (searched || tick - a.BehaviourTick > (120 + 240 * a.Eagerness) * Second)
+        if (searched || tick - a.BehaviourTick > (120 + 240 * a.Eagerness) * Second * t.Of(a.Id, Trait.Persistence))
         {
             if (searched) Because(ref a, Reason.FindsNothing); else Because(ref a, Reason.HasSearchedEnough, Cue.None, (tick - a.BehaviourTick) / (float)Second);
             a.TiredUntil = tick + 240 * Second;
@@ -199,7 +200,7 @@ public static class RuleAnts
     /// A dry ant goes to drink, and now and then one goes that notices thirst around it. By the water trail if there is
     /// one, else it looks about. Workers and majors bring a droplet back.
     /// </summary>
-    static bool GoesForWater(ref Ant a, in Senses s, long tick, out AntAct act)
+    static bool GoesForWater(ref Ant a, in Senses s, long tick, Temperament t, out AntAct act)
     {
         act = AntAct.None;
         ref readonly var trail = ref s.Scents[(int)FieldId.WaterTrail];
@@ -208,7 +209,7 @@ public static class RuleAnts
             if (tick < a.NoWaterUntil || a.Target != 0) return false;
             bool self = a.Water < Life.ThirstyBelow(a);
             if (!self && (a.Behaviour != Behaviour.Rest || a.Caste == Caste.Soldier || s.ThirstNear <= 0
-                || a.Rng.NextFloat() >= FetchesFor * s.ThirstNear * (0.4f + 1.2f * a.AgeShare))) return false;
+                || a.Rng.NextFloat() >= FetchesFor * t.Of(a.Id, Trait.FetchingWater) * s.ThirstNear * (0.4f + 1.2f * a.AgeShare))) return false;
             Start(ref a, Behaviour.FetchWater, tick);
             a.Tends = 0;
             Because(ref a, self ? Reason.IsThirsty : Reason.NoticesThirst, Cue.None, self ? a.Water : s.ThirstNear);
@@ -278,17 +279,17 @@ public static class RuleAnts
     /// What ants do when nothing needs doing: they clean themselves and each other, pass on food, lick and turn the brood.
     /// None of it depends on how fast life goes.
     /// </summary>
-    static bool Everyday(ref Ant a, in Senses s, long tick, out AntAct act)
+    static bool Everyday(ref Ant a, in Senses s, long tick, Temperament t, out AntAct act)
     {
         act = AntAct.None;
         if (a.Behaviour == Behaviour.Rest)
         {
             if (!s.Underground || a.Caste == Caste.Queen) return false;
             float luck = a.Rng.NextFloat();
-            if ((luck -= Cleans * MathF.Max(0, a.Dust - Life.OutOfReach)) < 0) { Start(ref a, Behaviour.Groom, tick); a.Fetches = a.Id; }
-            else if (s.Dusty.Id != 0 && (luck -= CleansOthers) < 0) { Start(ref a, Behaviour.Groom, tick); a.Fetches = s.Dusty.Id; }
-            else if (s.Hungrier.Id != 0 && (luck -= PassesOn) < 0) { Start(ref a, Behaviour.ShareFood, tick); a.Fetches = s.Hungrier.Id; }
-            else if (s.Neglected.Id != 0 && a.Caste != Caste.Soldier && (luck -= Cares * (1.3f - a.AgeShare)) < 0) { Start(ref a, Behaviour.CheckBrood, tick); a.Fetches = s.Neglected.Id; }
+            if ((luck -= Cleans * t.Of(a.Id, Trait.Cleaning) * MathF.Max(0, a.Dust - Life.OutOfReach)) < 0) { Start(ref a, Behaviour.Groom, tick); a.Fetches = a.Id; }
+            else if (s.Dusty.Id != 0 && (luck -= CleansOthers * t.Of(a.Id, Trait.Cleaning)) < 0) { Start(ref a, Behaviour.Groom, tick); a.Fetches = s.Dusty.Id; }
+            else if (s.Hungrier.Id != 0 && (luck -= PassesOn * t.Of(a.Id, Trait.Sharing)) < 0) { Start(ref a, Behaviour.ShareFood, tick); a.Fetches = s.Hungrier.Id; }
+            else if (s.Neglected.Id != 0 && a.Caste != Caste.Soldier && (luck -= Cares * t.Of(a.Id, Trait.Nursing) * (1.3f - a.AgeShare)) < 0) { Start(ref a, Behaviour.CheckBrood, tick); a.Fetches = s.Neglected.Id; }
             else return false;
         }
         long since = tick - a.BehaviourTick;
@@ -326,11 +327,11 @@ public static class RuleAnts
     const float Guards = 0.0012f;
 
     /// <summary>Up by the fresh air to where it gets light, and there it stands for some minutes. Not where others stand already.</summary>
-    static bool StandsGuard(ref Ant a, in Senses s, long tick)
+    static bool StandsGuard(ref Ant a, in Senses s, long tick, Temperament t)
     {
         if (a.Behaviour == Behaviour.Rest)
         {
-            if (!s.Underground || a.Rng.NextFloat() >= Guards * (a.Caste == Caste.Soldier ? 1 : a.AgeShare > 0.6f ? 0.25f : 0)) return false;
+            if (!s.Underground || a.Rng.NextFloat() >= Guards * t.Of(a.Id, Trait.Guarding) * (a.Caste == Caste.Soldier ? 1 : a.AgeShare > 0.6f ? 0.25f : 0)) return false;
             Start(ref a, Behaviour.Guard, tick);
         }
         if (a.Behaviour != Behaviour.Guard) return false;
@@ -348,14 +349,14 @@ public static class RuleAnts
     const float ClearsUp = 0.006f, Moves = 0.004f;
 
     /// <summary>Takes the dead out, the older the more readily, and brood to where it belongs, the younger the more readily.</summary>
-    static bool Tidies(ref Ant a, in Senses s, long tick, out AntAct act)
+    static bool Tidies(ref Ant a, in Senses s, long tick, Temperament t, out AntAct act)
     {
         act = AntAct.None;
         bool dead = a.Behaviour == Behaviour.ClearDead, brood = a.Behaviour == Behaviour.MoveBrood;
         if (a.Behaviour == Behaviour.Rest)
         {
-            dead = s.Dead.Id != 0 && a.Rng.NextFloat() < ClearsUp * (0.2f + 1.2f * a.AgeShare);
-            brood = !dead && s.Stray.Id != 0 && a.Rng.NextFloat() < Moves * (1.2f - a.AgeShare);
+            dead = s.Dead.Id != 0 && a.Rng.NextFloat() < ClearsUp * t.Of(a.Id, Trait.ClearingUp) * (0.2f + 1.2f * a.AgeShare);
+            brood = !dead && s.Stray.Id != 0 && a.Rng.NextFloat() < Moves * t.Of(a.Id, Trait.MovingBrood) * (1.2f - a.AgeShare);
         }
         if (!dead && !brood) return false;
         Start(ref a, dead ? Behaviour.ClearDead : Behaviour.MoveBrood, tick);
@@ -424,11 +425,11 @@ public static class RuleAnts
     const float Cramped = 0.45f;
 
     /// <summary>Too many about where it rests: it makes room, if it is well fed. So a nest grows with its colony, and nobody has to know how big either is.</summary>
-    static bool WantsToDig(ref Ant a, in Senses s, long tick)
+    static bool WantsToDig(ref Ant a, in Senses s, long tick, Temperament t)
     {
         if (!s.Underground || s.Crowding <= Cramped || tick < a.NoDigUntil || a.Energy < 0.6f || a.Caste is not (Caste.Worker or Caste.Major)) return false;
         float work = s.Scents[(int)FieldId.Digging].Level, tight = (s.Crowding - Cramped) / (1 - Cramped);
-        float chance = tight * (work > 0.05f ? JoinsIn * work : s.SoilNear ? Begins : 0);
+        float chance = tight * t.Of(a.Id, Trait.Digging) * (work > 0.05f ? JoinsIn * work : s.SoilNear ? Begins : 0);
         if (chance <= 0 || a.Rng.NextFloat() >= chance) return false;
         Because(ref a, Reason.FeelsCramped, Cue.None, s.AntsNear, work);
         return true;
@@ -492,10 +493,10 @@ public static class RuleAnts
     }
 
     /// <summary>Somebody needs feeding and there is something to feed them with. The young see to that far more readily.</summary>
-    static bool WantsToTend(ref Ant a, in Senses s)
+    static bool WantsToTend(ref Ant a, in Senses s, Temperament t)
     {
         bool larva = s.Larva.Id != 0 && s.ProteinPile.Id != 0, queen = s.Queen.Id != 0 && (s.Queen.Kind == FoodKind.Sugar ? s.SugarPile : s.ProteinPile).Id != 0;
-        return (larva || queen) && a.Rng.NextFloat() < 0.12f * (1.05f - a.AgeShare);
+        return (larva || queen) && a.Rng.NextFloat() < 0.12f * t.Of(a.Id, Trait.Feeding) * (1.05f - a.AgeShare);
     }
 
     /// <summary>Fetches a bite and takes it to who needs it, again and again while anybody does.</summary>
@@ -538,13 +539,13 @@ public static class RuleAnts
     }
 
     /// <summary>Walks about around the nest and rests in turns.</summary>
-    static AntAct Soldier(ref Ant a, in Senses s, long tick)
+    static AntAct Soldier(ref Ant a, in Senses s, long tick, Temperament t)
     {
         if (GoesToEat(ref a, s, tick, out var bite)) return bite;
         if (a.Behaviour is Behaviour.Eat) Start(ref a, Behaviour.Rest, tick);
-        if (GoesForWater(ref a, s, tick, out var sip)) return sip;
-        if (StandsGuard(ref a, s, tick)) return AntAct.None;
-        if (Everyday(ref a, s, tick, out var habit)) return habit;
+        if (GoesForWater(ref a, s, tick, t, out var sip)) return sip;
+        if (StandsGuard(ref a, s, tick, t)) return AntAct.None;
+        if (Everyday(ref a, s, tick, t, out var habit)) return habit;
         bool resting = a.Behaviour == Behaviour.Rest;
         if (a.Rng.NextFloat() < (resting ? 1 / 100f : 1 / 400f)) Start(ref a, resting ? Behaviour.Explore : Behaviour.Rest, tick);
         if (a.Behaviour != Behaviour.Rest) { Motor.Explore(ref a); Because(ref a, Reason.Patrols); }

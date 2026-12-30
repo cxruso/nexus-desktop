@@ -43,6 +43,9 @@ public sealed partial class ColonySim
     /// <summary>Told about a command that could not be applied, and why. Called on the thread that calls <see cref="Step"/>.</summary>
     public Action<ColonyCommand, string>? Refused { get; set; }
 
+    /// <summary>What its ants are inclined to, see <see cref="SetTemperament"/>.</summary>
+    public Temperament Temperament { get; internal set; } = Temperament.Default;
+
     /// <summary>Set one to be able to look up why ants did what they did. It changes nothing in the colony.</summary>
     public Journal? Journal { get; set; }
 
@@ -88,7 +91,7 @@ public sealed partial class ColonySim
             if (!ColonyClock.Decides(a.Id, Tick)) continue;
             var e = FindEnclosure(a.Enclosure)!;
             var senses = Senses.Of(a, e, _near, _around);
-            var act = RuleAnts.Decide(ref a, senses, Tick);
+            var act = RuleAnts.Decide(ref a, senses, Tick, Temperament);
             Journal?.Note(a, Tick);
             Do(ref a, e, act, senses);
             Live(ref a, e);
@@ -395,6 +398,10 @@ public sealed partial class ColonySim
             case SetPace c:
                 if (c.Pace is not (>= 0 and <= MaxPace)) return $"the pace is 0 to {MaxPace}";
                 Pace = c.Pace;
+                return null;
+
+            case SetTemperament c:
+                Temperament = c.Temperament;
                 return null;
 
             case SetNature c:

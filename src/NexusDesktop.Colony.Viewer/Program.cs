@@ -8,12 +8,13 @@ const string usage = """
     Shows an ant colony in the browser, without the room.
 
       --file <path>    the colony to open and to save to (made on the first save if it is not there yet)
+      --folder <path>  saved colonies to choose from on the page, such as the "kinds" of a training; they are not changed
       --seed <number>  the seed of a new colony (default 1)
       --port <number>  default 5210
       --no-browser     only print the address
     """;
 
-string? file = null;
+string? file = null, folderPath = null;
 ulong seed = 1;
 int port = 5210;
 bool browser = true;
@@ -23,6 +24,7 @@ for (int i = 0; i < args.Length; i++)
     switch (args[i])
     {
         case "--file" when value != null: file = value; i++; break;
+        case "--folder" when value != null: folderPath = value; i++; break;
         case "--seed" when ulong.TryParse(value, out seed): i++; break;
         case "--port" when int.TryParse(value, out port) && port is > 0 and < 65536: i++; break;
         case "--no-browser": browser = false; break;
@@ -41,8 +43,18 @@ if (store is { Exists: true })
     colony = loaded.Colony;
 }
 
+ColonyFolder? folder = null;
+if (folderPath != null)
+{
+    if (file != null) { Console.Error.WriteLine("Either --file or --folder."); return 1; }
+    folder = new ColonyFolder(folderPath);
+    if (folder.Names.Length == 0) { Console.Error.WriteLine($"There are no colonies in {folderPath}."); return 1; }
+    (colony, var problem) = folder.Open(folder.Names[0]);
+    if (colony == null) { Console.Error.WriteLine(problem); return 1; }
+}
+
 using var runner = new ColonyRunner(colony ?? DemoTerrarium.New(seed));
-using var server = new ViewerServer(runner, store, port);
+using var server = new ViewerServer(runner, store, folder, port);
 try { server.Start(); }
 catch (HttpListenerException ex) { Console.Error.WriteLine($"Port {port} can't be used ({ex.Message}). Try another with --port."); return 1; }
 

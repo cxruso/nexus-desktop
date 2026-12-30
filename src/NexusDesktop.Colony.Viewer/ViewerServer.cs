@@ -18,14 +18,15 @@ sealed class ViewerServer : IDisposable
 
     readonly ColonyRunner _runner;
     readonly ColonyStore? _store;
+    readonly ColonyFolder? _folder;
     readonly HttpListener _listener = new();
     readonly byte[] _page;
 
     public string Address { get; }
 
-    public ViewerServer(ColonyRunner runner, ColonyStore? store, int port)
+    public ViewerServer(ColonyRunner runner, ColonyStore? store, ColonyFolder? folder, int port)
     {
-        _runner = runner; _store = store;
+        _runner = runner; _store = store; _folder = folder;
         Address = $"http://localhost:{port}/";
         _listener.Prefixes.Add(Address);
         using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("viewer.html")!;
@@ -75,6 +76,7 @@ sealed class ViewerServer : IDisposable
             if (r.HttpMethod == "GET")
             {
                 if (url.AbsolutePath == "/") return (200, "text/html; charset=utf-8", _page);
+                if (url.AbsolutePath == "/colonies") return (200, "application/json", JsonSerializer.SerializeToUtf8Bytes(_folder?.Names ?? []));
                 if (url.AbsolutePath != "/frame") return Text(404, "nothing here");
                 int.TryParse(r.QueryString["enclosure"], out var enclosure);
                 long.TryParse(r.QueryString["ant"], out var ant);
@@ -106,6 +108,12 @@ sealed class ViewerServer : IDisposable
             case "/command":
                 var command = Command(j);
                 await _runner.Ask(s => { s.Enqueue(command); return 0; });
+                return Text(200, "");
+            case "/open":
+                if (_folder == null) return Text(400, "start the viewer with --folder <path> to choose a colony");
+                var (other, problem) = _folder.Open(j.GetProperty("name").GetString() ?? "");
+                if (other == null) return Text(400, problem);
+                await _runner.Show(other);
                 return Text(200, "");
             case "/save":
                 if (_store == null) return Text(400, "start the viewer with --file <path> to save");

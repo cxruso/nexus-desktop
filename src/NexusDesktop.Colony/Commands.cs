@@ -24,6 +24,9 @@ public sealed record AddAnts(int Enclosure, float X, float Y, Caste Caste, int C
 /// <summary>How fast life goes: 1 is normal, 0 stops it, see <see cref="ColonySim.Pace"/>.</summary>
 public sealed record SetPace(float Pace) : ColonyCommand;
 
+/// <summary>What the ants are inclined to from now on; every colony starts with <see cref="Agents.Temperament.Default"/>.</summary>
+public sealed record SetTemperament(Temperament Temperament) : ColonyCommand;
+
 /// <summary>What an enclosure gives by itself.</summary>
 public sealed record SetNature(int Enclosure, Nature Nature) : ColonyCommand;
 

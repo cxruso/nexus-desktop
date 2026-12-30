@@ -14,7 +14,7 @@ namespace NexusDesktop.Colony.Persistence;
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 10;
+    public const int Version = 11;
     const int Oldest = 6;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
@@ -105,6 +105,8 @@ public static class ColonyFormat
         w.Write(sim.NextDishId); w.Write(sim.Dishes.Count);
         foreach (var d in sim.Dishes) { w.Write(d.Id); w.Write(d.Enclosure); w.Write(d.X); w.Write(d.Y); w.Write(d.Sips); }
         w.Write(sim.SoilDug);
+        w.Write(Temperament.Count);
+        for (int i = 0; i < Temperament.Count; i++) w.Write(sim.Temperament[(Trait)i]);
         w.Flush();
         return m.ToArray();
     }
@@ -230,9 +232,17 @@ public static class ColonyFormat
         }
         long soilDug = version >= 8 ? r.ReadInt64() : 0;
         Check(soilDug >= 0, "an impossible amount of soil dug");
+        var temperament = Temperament.Default;
+        for (int t = 0, traits = version >= 11 ? Count(r, Temperament.Count, "traits") : 0; t < traits; t++)
+        {
+            float value = r.ReadSingle();
+            Check(Temperament.IsValid((Trait)t, value), "an impossible temperament");
+            temperament = temperament.With((Trait)t, value);
+        }
         var sim = new ColonySim(seed, tick, nextEnclosure, nextAnt, nextFood, ordered, ants, food);
         sim.LoadLife(pace, nextBrood, world, tally, brood, corpses, nature, nextDish, dishes);
         sim.SoilDug = soilDug;
+        sim.Temperament = temperament;
         return sim;
     }
 

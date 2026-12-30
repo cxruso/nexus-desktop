@@ -12,7 +12,7 @@ sealed class ColonyRunner : IDisposable
     /// <summary>The longest the colony is computed before questions are answered.</summary>
     const double SliceMs = 8;
 
-    readonly ColonySim _colony;
+    ColonySim _colony;
     readonly BlockingCollection<Action> _questions = new();
     readonly Thread _thread;
     readonly Queue<string> _notes = new();
@@ -28,12 +28,20 @@ sealed class ColonyRunner : IDisposable
 
     public ColonyRunner(ColonySim colony)
     {
-        _colony = colony;
-        _colony.Journal = new();
-        _colony.Refused = (c, why) => { _notes.Enqueue($"{c.GetType().Name}: {why}"); if (_notes.Count > 4) _notes.Dequeue(); };
+        _colony = Prepare(colony);
         _thread = new Thread(Loop) { IsBackground = true, Name = "colony" };
         _thread.Start();
     }
+
+    ColonySim Prepare(ColonySim colony)
+    {
+        colony.Journal = new();
+        colony.Refused = (c, why) => { _notes.Enqueue($"{c.GetType().Name}: {why}"); if (_notes.Count > 4) _notes.Dequeue(); };
+        return colony;
+    }
+
+    /// <summary>Goes on with another colony; the one before is gone.</summary>
+    public Task Show(ColonySim other) => Ask(_ => { _colony = Prepare(other); return 0; });
 
     public Task<T> Ask<T>(Func<ColonySim, T> question)
     {
@@ -70,7 +78,7 @@ sealed class ColonyRunner : IDisposable
 
             if (now - measuredAt >= 0.5)
             {
-                MeasuredSpeed = (_colony.Tick - measuredTick) * (double)ColonyClock.TickSeconds / (now - measuredAt);
+                MeasuredSpeed = Math.Max(0, _colony.Tick - measuredTick) * (double)ColonyClock.TickSeconds / (now - measuredAt);
                 measuredAt = now; measuredTick = _colony.Tick;
             }
             // nothing due: sleep until there is, or until someone asks

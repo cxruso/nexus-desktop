@@ -11,6 +11,7 @@
   body { margin:0; height:100vh; height:100dvh; display:grid; grid-template:auto 1fr / 1fr 270px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,sans-serif; }
   header { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
   header b { font-variant-numeric:tabular-nums; font-weight:600; }
+  #colony { width:auto; max-width:min(26rem,60vw); }
   .group { display:flex; gap:4px; align-items:center; }
   .stats { margin-left:auto; color:var(--quiet); display:flex; gap:14px; font-variant-numeric:tabular-nums; }
   .stats b { color:var(--text); }
@@ -51,6 +52,7 @@
   <div class="group"><button id="pause">Pause</button><button id="step" title="One tick (.)">One tick</button></div>
   <div class="group" id="speeds"></div>
   <button id="save">Save</button>
+  <label id="choose" hidden>Colony <select id="colony"></select></label>
   <div class="stats"><span>time <b id="time">–</b></span><span>tick <b id="tick">–</b></span><span>ants <b id="count">–</b></span><span>brood <b id="brood">–</b></span><span>born <b id="born">–</b></span><span>died <b id="died">–</b></span><span title="sugar and protein in the nest">stored <b id="stored">–</b></span><span title="cells of soil the ants have dug out">dug <b id="dug">–</b></span><span title="how full the water dish is">water <b id="water">–</b></span><span>runs at <b id="measured">–</b></span></div>
 </header>
 <main><canvas id="view"></canvas><div id="lost" hidden>The viewer program has ended or can't be reached. Trying again…</div></main>
@@ -126,6 +128,11 @@ $('pause').onclick = () => { paused = !paused; run(); };
 $('step').onclick = () => { paused = true; pressed(); post('/step'); };
 $('follow').onclick = () => { follow = !follow; if (follow && view && view.s < 8) view = { ...view, s:8 }; pressed(); };
 $('save').onclick = () => post('/save');
+$('colony').onchange = async () => { await post('/open', { name:$('colony').value }); selected = 0; follow = false; enclosure = 0; climateOf = -1; view = null; pressed(); $('colony').blur(); };
+fetch('/colonies').then(r => r.json()).then(names => {
+  for (const n of names) $('colony').add(new Option(n.replaceAll('_', ', ').replaceAll('-', ' '), n));
+  $('choose').hidden = !names.length; $('save').hidden = names.length > 0;
+}).catch(() => {});
 $('enclosure').onchange = () => { enclosure = +$('enclosure').value; view = null; };
 $('pace').onchange = () => { post('/command', { tool:'pace', enclosure, pace:+$('pace').value }); $('pace').blur(); };
 $('nature').onchange = () => post('/command', { tool:'nature', enclosure, on:$('nature').checked });
