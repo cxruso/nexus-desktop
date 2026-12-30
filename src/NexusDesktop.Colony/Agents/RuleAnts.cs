@@ -3,7 +3,7 @@ using NexusDesktop.Colony.World;
 namespace NexusDesktop.Colony.Agents;
 
 /// <summary>What an ant wants to do with its jaws. The world decides whether it can.</summary>
-public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack, Draw, GiveSip, PutWaterDown }
+public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack, Draw, GiveSip, PutWaterDown, Dig, DropSoil }
 
 /// <summary>
 /// The hand-written ants: they decide by simple rules, from what they sense and nothing else. They show that the world
@@ -30,6 +30,7 @@ public static class RuleAnts
 
         if (a.Carries is Load.SugarBite or Load.ProteinBite) return Tend(ref a, s, tick);
         if (a.Carries == Load.Water) return BringWater(ref a, s, tick);
+        if (a.Carries == Load.Soil) return CarrySoil(ref a, s, tick);
         if (a.Carries != Load.None)
         {
             Start(ref a, Behaviour.Forage, tick);
@@ -53,6 +54,8 @@ public static class RuleAnts
             if (a.Behaviour is Behaviour.Tend) return care;
         }
 
+        if (a.Behaviour is Behaviour.Dig || (a.Behaviour is Behaviour.Rest && WantsToDig(ref a, s, tick))) return Dig(ref a, s, tick);
+
         if (a.Behaviour != Behaviour.Rest && s.Food.Id != 0 && trusts)
         {
             if (a.Target != 0 && a.BusyUntil == 0 && tick - a.TargetTick > 20 * Second)
@@ -75,7 +78,8 @@ public static class RuleAnts
         switch (a.Behaviour)
         {
             case Behaviour.Rest:
-                bool settled = s.Underground && a.HomeMark > 100 * (0.5f + 0.45f * a.Eagerness);
+                // the eager close to the queen, the others further off; where it is packed anywhere will do that is still home
+                bool cramped = s.Crowding > Cramped, settled = s.Underground && a.HomeMark > 100 * (0.5f + 0.45f * a.Eagerness) * (cramped ? 0.3f : 1);
                 if (!settled)
                 {
                     Because(ref a, Reason.HeadsHome, GoHome(ref a, s, 0.7f, tick));
@@ -83,7 +87,7 @@ public static class RuleAnts
                     if (home.Level < 0.005f && tick - a.BehaviourTick > 180 * Second) { Start(ref a, Behaviour.Forage, tick); Because(ref a, Reason.NoNestToFind); }
                     return AntAct.None;
                 }
-                Settle(ref a, tick);
+                Settle(ref a, tick, cramped);
                 // seldom by itself, and then as a scout; or because a loaded nestmate has just come in, to follow its trail
                 // the older the more it goes out; fewer scouts while there is plenty of both in store, more when it is hungry itself or smells
                 // a hungry larva and nothing to give it
@@ -258,6 +262,79 @@ public static class RuleAnts
         return AntAct.PutWaterDown;
     }
 
+    /// <summary>The chance per decision to begin digging where it is packed, and to join in where others do.</summary>
+    const float Begins = 0.0002f, JoinsIn = 0.002f;
+    /// <summary>Up to this much crowding nobody minds.</summary>
+    const float Cramped = 0.45f;
+
+    /// <summary>Too many about where it rests: it makes room, if it is well fed. So a nest grows with its colony, and nobody has to know how big either is.</summary>
+    static bool WantsToDig(ref Ant a, in Senses s, long tick)
+    {
+        if (!s.Underground || s.Crowding <= Cramped || tick < a.NoDigUntil || a.Energy < 0.6f || a.Caste is not (Caste.Worker or Caste.Major)) return false;
+        float work = s.Scents[(int)FieldId.Digging].Level, tight = (s.Crowding - Cramped) / (1 - Cramped);
+        float chance = tight * (work > 0.05f ? JoinsIn * work : s.SoilNear ? Begins : 0);
+        if (chance <= 0 || a.Rng.NextFloat() >= chance) return false;
+        Because(ref a, Reason.FeelsCramped, Cue.None, s.AntsNear, work);
+        return true;
+    }
+
+    /// <summary>To where the digging scent is strongest, which is where earth was taken last, and there it takes a grain.</summary>
+    static AntAct Dig(ref Ant a, in Senses s, long tick)
+    {
+        if (a.Behaviour != Behaviour.Dig) { Start(ref a, Behaviour.Dig, tick); return AntAct.None; }
+        ref readonly var work = ref s.Scents[(int)FieldId.Digging];
+        bool there = work.Level < 0.05f || work.Slope < 0.03f || tick - a.BestTick > 2 * Second;
+        if (s.DigSpot.X != 0 && there)
+        {
+            Motor.Rest(ref a);
+            Because(ref a, Reason.Digs, Cue.None, work.Level < 0.05f ? 1 : 0);
+            return AntAct.Dig;
+        }
+        // begun nowhere for a while, or at the end of the trail with nothing left to take there
+        if (tick - a.BehaviourTick > 90 * Second || (s.Underground && tick - (work.Level < 0.05f ? a.BehaviourTick : a.BestTick) > 10 * Second))
+        {
+            a.NoDigUntil = tick + 300 * Second;
+            Start(ref a, Behaviour.Rest, tick);
+            Because(ref a, Reason.FindsNoPlaceToDig);
+            return AntAct.None;
+        }
+        if (work.Level >= 0.05f)
+        {
+            bool closer = Progresses(ref a, work, tick);
+            // at the end there is often no room, or nothing to dig right here: a few steps about
+            if (closer || tick - a.BestTick < 2 * Second) Motor.Follow(ref a, work, 0.85f); else Motor.Follow(ref a, work, 0.3f);
+            Because(ref a, Reason.GoesToDig, Cue.None, work.Level);
+        }
+        else if (!s.Underground) Because(ref a, Reason.GoesToDig, GoHome(ref a, s, 0.85f, tick));
+        else { Motor.Explore(ref a); Because(ref a, Reason.LooksForSoil); }
+        return AntAct.None;
+    }
+
+    /// <summary>Out by the fresh air, away from the nest, and there it lets go of it where it does no harm.</summary>
+    static AntAct CarrySoil(ref Ant a, in Senses s, long tick)
+    {
+        Start(ref a, Behaviour.CarrySoil, tick);
+        Because(ref a, Reason.CarriesSoil, s.Underground ? Cue.FreshAir : Cue.AwayFromHome);
+        if (s.Underground)
+        {
+            Motor.Follow(ref a, s.Air, 0.85f);
+            a.BehaviourTick = tick;
+            return AntAct.None;
+        }
+        Motor.Follow(ref a, s.Scents[(int)FieldId.Home], 0.25f, away: true);
+        // after four seconds on average, some twenty cells; anywhere at all when it takes too long
+        return tick - a.BehaviourTick > Second && (a.Rng.NextFloat() < 0.07f || tick - a.BehaviourTick > 20 * Second) ? AntAct.DropSoil : AntAct.None;
+    }
+
+    /// <summary>Whether it goes for another grain after this one.</summary>
+    internal static void AfterDropping(ref Ant a, long tick)
+    {
+        bool again = a.Rng.NextFloat() < 0.85f;
+        if (!again) a.NoDigUntil = tick + 600 * Second;
+        Start(ref a, again ? Behaviour.Dig : Behaviour.Rest, tick);
+        Because(ref a, Reason.DropsSoil, Cue.None, again ? 1 : 0);
+    }
+
     /// <summary>Somebody needs feeding and there is something to feed them with. The young see to that far more readily.</summary>
     static bool WantsToTend(ref Ant a, in Senses s)
     {
@@ -359,10 +436,10 @@ public static class RuleAnts
         return true;
     }
 
-    /// <summary>Rests, but not like a stone: now and then it walks a few steps.</summary>
-    static void Settle(ref Ant a, long tick)
+    /// <summary>Rests, but not like a stone: now and then it walks a few steps, more often where it is packed. So they spread.</summary>
+    static void Settle(ref Ant a, long tick, bool cramped = false)
     {
-        if (tick >= a.StirsUntil && a.Rng.NextFloat() < 0.008f) a.StirsUntil = tick + (long)(a.Rng.Range(1.5f, 6) * Second);
+        if (tick >= a.StirsUntil && a.Rng.NextFloat() < (cramped ? 0.03f : 0.008f)) a.StirsUntil = tick + (long)(a.Rng.Range(1.5f, 6) * Second);
         if (tick < a.StirsUntil) { Motor.Explore(ref a); a.WantSpeed *= 0.6f; } else Motor.Rest(ref a);
     }
 

@@ -11,10 +11,12 @@ public enum Reason : byte
     StoresAndGoesBack, StoresAndRests, NoNestToFind,
     NothingToEat, PutsBiteBack, DiedOld, Starved,
     IsThirsty, NoticesThirst, FindsNoWater, PutsWaterDown, DiedOfThirst,
+    FeelsCramped, FindsNoPlaceToDig, DropsSoil,
     // what it goes on doing
     Eats, GoesHomeToEat, FetchesBite, FeedsLarva, FeedsQueen,
     Rests, HeadsHome, LeavesNest, Scouts, LooksForFood, SearchesAround, FollowsTrail, GoesToFood, CutsFood, CarriesHome, LooksForPile,
     LooksForWater, FollowsWaterTrail, GoesToWater, BringsWater, SharesWater, LooksForThirsty,
+    GoesToDig, LooksForSoil, Digs, CarriesSoil,
     Patrols, QueenStays, QueenShifts,
 }
 
@@ -65,6 +67,13 @@ public readonly record struct Thought(Reason Reason, Cue Cue = Cue.None, float A
             Reason.BringsWater => ("Brings a droplet home", $"It has drunk and shares this with the others. {by}".Trim()),
             Reason.SharesWater => ("Shares out its water", $"Somebody next to it is thirsty. It has {N(A)} sips left."),
             Reason.LooksForThirsty => ("Looks for somebody thirsty", $"It has {N(A)} sips to give."),
+            Reason.FeelsCramped => ("Sets out to dig", B > 0.05f ? $"There are {N(A)} ants around it, and it smells that others are digging." : $"There are {N(A)} ants around it: too tight. Nobody digs here yet, so it begins."),
+            Reason.FindsNoPlaceToDig => ("Gives up digging", "It found no soil it could take without breaking through. It leaves it to others for 5 minutes."),
+            Reason.DropsSoil => ("Drops its grain of soil", A > 0 ? "It goes for another one." : "It has done its share for now."),
+            Reason.GoesToDig => ("Goes to where they dig", A > 0 ? $"The scent of digging is {Percent(A)} strong here." : $"It goes back for more. {by}".Trim()),
+            Reason.LooksForSoil => ("Looks for a place to dig", "It feels along the walls."),
+            Reason.Digs => ("Loosens a grain of soil", A > 0 ? "It begins a new tunnel here." : "This is where the others dig. It takes 4 seconds."),
+            Reason.CarriesSoil => ("Carries soil out", Cue == Cue.FreshAir ? "It goes towards fresher air, which leads out." : "It lets go of it some way from the nest."),
             Reason.Eats => (B > 0 ? "Eats from the stores" : "Eats what it has found", $"It is hungry: at {Percent(A)} of its strength when it decided to."),
             Reason.GoesHomeToEat => ("Goes home to eat", $"It is hungry, at {Percent(A)} of its strength. {by}".Trim()),
             Reason.FetchesBite => ("Fetches a bite of " + (B > 0 ? "sugar" : "protein"), A > 0 ? "The queen is hungry." : "It smells a hungry larva."),

@@ -16,6 +16,8 @@ public sealed class Enclosure
     readonly ulong[] _standingBits; // the same as bits, row by row, for looking at many cells at once
     readonly int _words;
     readonly float[] _daylight;     // the share of the enclosure's light that gets there, 0..1
+    readonly int[] _lightSteps;     // how many cells it had to come, -1: none gets there
+    readonly ulong _grain;          // which earth this is, see IsSoft
     bool _daylightOld = true;
     float[] _next;
 
@@ -24,14 +26,14 @@ public sealed class Enclosure
     public int Height { get; }
     public Climate Climate { get; private set; }
 
-    internal Enclosure(int id, int width, int height, Climate climate)
+    internal Enclosure(int id, int width, int height, Climate climate, ulong grain = 0)
     {
         if (!SizeOk(width, height)) throw new ArgumentOutOfRangeException(nameof(width), $"an enclosure is {MinSize} to {MaxSize} cells wide and high");
-        Id = id; Width = width; Height = height; Climate = climate;
+        _grain = grain; Id = id; Width = width; Height = height; Climate = climate;
         int n = width * height;
         _materials = new Material[n];
         _conducts = new float[n]; _next = new float[n];
-        _standing = new float[n]; _words = width / 64 + 2; _standingBits = new ulong[_words * height]; _daylight = new float[n];
+        _standing = new float[n]; _words = width / 64 + 2; _standingBits = new ulong[_words * height]; _daylight = new float[n]; _lightSteps = new int[n];
         Ways = new(this);
         _fields = new float[FieldRule.Count][];
         _inUse = new bool[FieldRule.Count];
@@ -135,8 +137,11 @@ public sealed class Enclosure
         int i = y * Width + x;
         if (m == Material.Open && _materials[i] is (Material.Soil or Material.Stone or Material.Dug)) m = Material.Dug;     // what was solid leaves its back wall
         if (m == _materials[i]) return true;
+        bool light = _daylightOld;
         SetCell(i, m);
+        if (!light) _daylightOld = !Relight(i);
         FindFootholds(x - 1, y - 1, 3, 3);
+        Ways.Forget(x, y);
         if (!IsPassable(m))
             for (int f = 0; f < _fields.Length; f++) if (!FieldRule.Of((FieldId)f).Climate) _fields[f][i] = 0;
         return true;
@@ -168,7 +173,6 @@ public sealed class Enclosure
 
     void FindFootholds(int left, int top, int width, int height)
     {
-        Ways.Forget();
         for (int y = Math.Max(1, top); y < Math.Min(Height - 1, top + height); y++)
             for (int x = Math.Max(1, left); x < Math.Min(Width - 1, left + width); x++)
             {
@@ -186,7 +190,7 @@ public sealed class Enclosure
     void FindDaylight()
     {
         _daylightOld = false;
-        var steps = new int[_materials.Length];
+        var steps = _lightSteps;
         var queue = new Queue<int>();
         for (int i = 0; i < steps.Length; i++)
         {
@@ -200,8 +204,159 @@ public sealed class Enclosure
                 int n = i + side;                                               // never outside: the border is glass
                 if (steps[n] < 0 && _materials[n] == Material.Dug) { steps[n] = steps[i] + 1; queue.Enqueue(n); }
             }
-        for (int i = 0; i < steps.Length; i++) _daylight[i] = steps[i] < 0 ? 0 : MathF.Pow(0.5f, steps[i] / LightHalves);
+        for (int i = 0; i < steps.Length; i++) _daylight[i] = Share(steps[i]);
     }
+
+    static float Share(int steps) => steps < 0 ? 0 : MathF.Pow(0.5f, steps / LightHalves);
+
+    /// <summary>
+    /// The light after one cell changed, without working all of it out again: one more dug cell can only let light further
+    /// in. False when that is not enough: a way for the light may have been closed.
+    /// </summary>
+    bool Relight(int i)
+    {
+        ReadOnlySpan<int> sides = [-1, 1, -Width, Width];
+        if (_materials[i] == Material.Dug)
+        {
+            if (_lightSteps[i] == 0) return false;                        // it was open air
+            _relit.Clear();
+            int nearest = int.MaxValue;
+            foreach (int side in sides) if (_lightSteps[i + side] >= 0) nearest = Math.Min(nearest, _lightSteps[i + side]);
+            if (nearest == int.MaxValue) return true;
+            _lightSteps[i] = nearest + 1; _daylight[i] = Share(nearest + 1);
+            _relit.Enqueue(i);
+            while (_relit.TryDequeue(out int at))
+                foreach (int side in sides)
+                {
+                    int n = at + side;
+                    if (_materials[n] != Material.Dug || (_lightSteps[n] >= 0 && _lightSteps[n] <= _lightSteps[at] + 1)) continue;
+                    _lightSteps[n] = _lightSteps[at] + 1; _daylight[n] = Share(_lightSteps[n]);
+                    _relit.Enqueue(n);
+                }
+            return true;
+        }
+        if (IsPassable(_materials[i])) return false;
+        foreach (int side in sides) if (_materials[i + side] == Material.Dug) return false;
+        _lightSteps[i] = -1; _daylight[i] = 0;
+        return true;
+    }
+
+    readonly Queue<int> _relit = new();
+
+    // --- digging ---
+
+    /// <summary>
+    /// Whether an ant would take the soil in this cell. What it feels around the spot decides, up to three cells into the
+    /// earth: not where it would break through to the open or into another tunnel, not by plants or glass. With little open around
+    /// it, it is the end of a tunnel: that is dug on, which makes tunnels about three cells wide. Where the earth is soft
+    /// they take all of it, which makes chambers. <paramref name="starts"/>: it wants to begin a new tunnel, from any wall.
+    /// </summary>
+    internal bool WouldDig(int x, int y, bool starts)
+    {
+        if (x < 4 || y < 4 || x >= Width - 4 || y >= Height - 4 || _materials[y * Width + x] != Material.Soil) return false;
+        ulong open = 0;
+        int count = 0;
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 7; c++)
+            {
+                var m = _materials[(y + r - 3) * Width + x + c - 3];
+                if (m is Material.Open or Material.Wood or Material.Leaf) return false;
+                if (m != Material.Dug) continue;
+                open |= 1UL << (8 * r + c);
+                count++;
+            }
+        // what sticks out into a tunnel goes too
+        if (!IsSoft(x, y) && OpenBeside(x, y) < 5 && (count > (starts ? WallOpen : TunnelOpen) || !IsClearAhead(x, y))) return false;
+        // all that is open around here must belong together, or this would be a breakthrough
+        ulong joined = open & (ulong)-(long)open;                         // from any one of them
+        while (true)
+        {
+            ulong wide = joined | joined << 1 | joined >> 1;
+            ulong next = joined | ((wide | wide << 8 | wide >> 8) & open);
+            if (next == joined) return (open & ~joined) == 0;
+            joined = next;
+        }
+    }
+
+    /// <summary>No other tunnel or chamber close ahead: they keep a good wall between them.</summary>
+    bool IsClearAhead(int x, int y)
+    {
+        var (ox, oy) = Onward(x, y);
+        foreach (float turn in Ahead)
+        {
+            float c = MathF.Cos(turn), s = MathF.Sin(turn), dx = ox * c - oy * s, dy = ox * s + oy * c;
+            for (int k = 3; k <= 7; k++) if (MaterialAt((int)MathF.Round(x + dx * k), (int)MathF.Round(y + dy * k)) is Material.Dug or Material.Open) return false;
+        }
+        return true;
+    }
+
+    static readonly float[] Ahead = { 0, -0.6f, 0.6f };
+
+    /// <summary>Of the 49 cells around a spot, how many are open at most at the end of a tunnel and at a flat wall.</summary>
+    const int TunnelOpen = 15, WallOpen = 24;
+
+    /// <summary>
+    /// The earth has softer pockets, flat ones about the size of a chamber, in other places in every colony. They follow from
+    /// <see cref="_grain"/>, so there is nothing to save.
+    /// </summary>
+    public bool IsSoft(int x, int y)
+    {
+        // every block of earth has at most one, well inside it, so that there is a wall between two of them
+        const int w = 30, h = 20;
+        var rng = Rng.For(_grain, -2_000_000_000L - (x / w * 1_000 + y / h) * 100L - Id);
+        if (rng.NextFloat() > 0.7f) return false;
+        float cx = x / w * w + rng.Range(11, 19), cy = y / h * h + rng.Range(7, 13), rx = rng.Range(7, 10), ry = rng.Range(3.5f, 5.5f);
+        float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+        return dx * dx + dy * dy < 1;
+    }
+
+    /// <summary>Which way the tunnel ends point at this spot: away from the middle of what is open around it. 0, 0 for a spot open on all sides.</summary>
+    internal (float X, float Y) Onward(int x, int y)
+    {
+        float sx = 0, sy = 0;
+        for (int cy = Math.Max(1, y - 5); cy <= Math.Min(Height - 2, y + 5); cy++)
+            for (int cx = Math.Max(1, x - 5); cx <= Math.Min(Width - 2, x + 5); cx++)
+                if (_materials[cy * Width + cx] == Material.Dug) { sx -= cx - x; sy -= cy - y; }
+        float far = MathF.Sqrt(sx * sx + sy * sy);
+        return far < 1 ? (0, 0) : (sx / far, sy / far);
+    }
+
+    internal int OpenBeside(int x, int y)
+    {
+        int n = 0;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) if (MaterialAt(x + dx, y + dy) == Material.Dug) n++;
+        return n;
+    }
+
+    /// <summary>
+    /// Where earth let go of here comes to lie: it falls, and rolls on until it is on a gentle slope. Null where
+    /// it would do harm: near the way into the nest, against wood, or against the glass.
+    /// </summary>
+    internal (int X, int Y)? Settles(int x, int y)
+    {
+        for (int tries = 0; tries < 40; tries++)
+        {
+            if (x < 3 || x >= Width - 3 || !IsAiry(x, y)) return null;
+            while (IsAiry(x, y + 1)) y++;
+            if (tries < 30 && RollsTo(x, y, -1)) { x--; continue; }
+            if (tries < 30 && RollsTo(x, y, 1)) { x++; continue; }
+            if (_materials[(y + 1) * Width + x] is not (Material.Soil or Material.Stone) || MaterialAt(x - 1, y) == Material.Wood || MaterialAt(x + 1, y) == Material.Wood) return null;
+            for (int cx = Math.Max(1, x - KeepsClear); cx <= Math.Min(Width - 2, x + KeepsClear); cx++)
+                for (int cy = Math.Max(1, y - 6); cy <= Math.Min(Height - 2, y + 6); cy++)
+                    if (_materials[cy * Width + cx] == Material.Dug) return null;
+            return (x, y);
+        }
+        return null;
+    }
+
+    /// <summary>Earth falls through grass, and covers it from below.</summary>
+    bool IsAiry(int x, int y) => MaterialAt(x, y) is Material.Open or Material.Leaf;
+
+    /// <summary>Two steps that way the ground is two or more lower, and nothing is in between.</summary>
+    bool RollsTo(int x, int y, int side) => IsAiry(x + side, y) && IsAiry(x + 2 * side, y) && IsAiry(x + 2 * side, y + 1) && IsAiry(x + 2 * side, y + 2);
+
+    /// <summary>Cells on both sides of the nest opening that stay free of earth.</summary>
+    const int KeepsClear = 7;
 
     void Fill(FieldId id, float value)
     {
@@ -221,6 +376,7 @@ public sealed class Enclosure
             SetCell(i, m);
         }
         FindFootholds(0, 0, Width, Height);
+        Ways.Forget();
     }
 
     internal Span<float> FieldForLoading(FieldId id) { _inUse[(int)id] = true; return _fields[(int)id]; }

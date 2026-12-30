@@ -70,6 +70,8 @@ public struct Senses
     public FoodSense Water;
     /// <summary>The nearest who would take a sip, the queen before all others. Only for an ant with water; an ant's id, or minus a larva's.</summary>
     public FoodSense Thirsty;
+    /// <summary>Soil next to it that it would dig, only felt by an ant that is out to dig: a cell; X 0 when there is none.</summary>
+    public (int X, int Y) DigSpot;
     /// <summary>0..1: how many of the ants around it are thirsty; 1 if the queen is, or five larvae.</summary>
     public float ThirstNear;
 
@@ -101,6 +103,7 @@ public struct Senses
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) s.SoilNear |= e.MaterialAt(x + dx, y + dy) == Material.Soil;
         if (around == null) return s;
+        if (a.Behaviour == Behaviour.Dig && a.Carries == Load.None && s.Underground && s.SoilNear) s.DigSpot = FeelForSoil(a, e, s, around);
         if (around.Thirsty.Count > 0 && s.AntsNear > 0)
         {
             int dry = 0;
@@ -176,6 +179,25 @@ public struct Senses
         s.Larva = Way(a, e, s.Larva, reach);
         s.Queen = Way(a, e, s.Queen, reach);
         return s;
+    }
+
+    /// <summary>The soil beside it that carries the tunnel on, and rather what sticks out than a new dent.</summary>
+    static (int X, int Y) FeelForSoil(in Ant a, Enclosure e, in Senses s, Surroundings around)
+    {
+        int x = (int)a.X, y = (int)a.Y;
+        float best = float.MinValue, hx = MathF.Cos(a.Heading), hy = MathF.Sin(a.Heading);
+        var spot = (0, 0);
+        bool starts = s.Scents[(int)FieldId.Digging].Level < 0.05f;
+        ReadOnlySpan<(int, int)> sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        foreach (var (dx, dy) in sides)
+        {
+            // no new tunnels down from a floor, and never the floor from under what lies on it
+            if (e.MaterialAt(x + dx, y + dy) != Material.Soil || (dy == 1 && (starts || around.LiesNear(a.Enclosure, x, y)))) continue;
+            var (ox, oy) = e.Onward(x + dx, y + dy);
+            float score = 0.4f * (dx * hx + dy * hy) + dx * ox + dy * oy + 0.05f * dy + 0.3f * e.OpenBeside(x + dx, y + dy);
+            if (score > best && e.WouldDig(x + dx, y + dy, starts)) { best = score; spot = (x + dx, y + dy); }
+        }
+        return spot;
     }
 
     /// <summary>Whether there is a way there on foot; if so <paramref name="far"/> becomes how long it is, when that is more.</summary>

@@ -29,7 +29,7 @@ static class Frame
 
         var info = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length, c.Pace, c.Tally,
+            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length, Dug = c.SoilDug, c.Pace, c.Tally,
             Nature = c.Nature.TryGetValue(e.Id, out var nature) && nature != default,
             Sugar = Stored(c, FoodKind.Sugar), Protein = Stored(c, FoodKind.Protein),
             Speed = runner.Speed, runner.Paused, Measured = runner.MeasuredSpeed, runner.Notes,

@@ -94,6 +94,6 @@ public record struct Tally(long EggsLaid, long Born, long DiedOld, long Starved,
 public readonly record struct Nature(float Nectar, float Insects)
 {
     /// <summary>Enough for a colony of about two hundred.</summary>
-    public static readonly Nature Default = new(7, 4);
+    public static readonly Nature Default = new(9, 4);
     public bool IsValid => Nectar is >= 0 and <= 1_000 && Insects is >= 0 and <= 1_000;
 }

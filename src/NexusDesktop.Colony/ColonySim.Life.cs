@@ -47,8 +47,10 @@ public sealed partial class ColonySim
     {
         _around.Clear();
         _around.Food = _food; _around.Dishes = _dishes;
+        foreach (var f in _food) if (f.Stored) _around.Lying.Add((f.Enclosure, f.X, f.Y));
         foreach (ref readonly var b in Brood)
         {
+            _around.Lying.Add((b.Enclosure, b.X, b.Y));
             if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
             if (b.Thirsty) _around.Thirsty.Add((-b.Id, b.Enclosure, b.X, b.Y, false));
         }
@@ -325,5 +327,15 @@ public sealed class Surroundings
     /// <summary>Twice if she needs both.</summary>
     public readonly List<(long Id, int Enclosure, float X, float Y, FoodKind Needs)> HungryQueens = new();
 
-    public void Clear() { Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear(); }
+    /// <summary>All brood and stores, for whoever digs.</summary>
+    public readonly List<(int Enclosure, float X, float Y)> Lying = new();
+
+    /// <summary>Whether brood or stores lie at this cell or three beside it.</summary>
+    public bool LiesNear(int enclosure, int x, int y)
+    {
+        foreach (var l in Lying) if (l.Enclosure == enclosure && MathF.Abs(l.X - x) < 4 && MathF.Abs(l.Y - y) < 4) return true;
+        return false;
+    }
+
+    public void Clear() { Lying.Clear(); Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear(); }
 }

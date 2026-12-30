@@ -15,7 +15,7 @@ public class ForagingTests
     }
 
     static int Outside(ColonySim s) => s.Food.Where(f => !f.Stored).Sum(f => f.Loads);
-    static int Carried(ColonySim s) { int n = 0; foreach (var a in s.Ants) if (a.Carries != Load.None) n++; return n; }
+    static int Carried(ColonySim s) { int n = 0; foreach (var a in s.Ants) if (a.Carries is Load.Sugar or Load.Protein) n++; return n; }
     static float Trail(ColonySim s) { float n = 0; foreach (var v in s.Enclosures[0].Field(FieldId.FoodTrail)) n = MathF.Max(n, v); return n; }
 
     [Theory]

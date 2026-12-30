@@ -49,7 +49,7 @@ public readonly record struct FieldRule(float Spread, float HalfLife, bool Clima
         new(0, 400, false),       // Home
         new(0.50f, 10, false),    // Alarm: quick to spread, quick to go
         new(0.25f, 60, false),    // Recruitment
-        new(0.10f, 90, false),    // Digging
+        new(0, 90, false),        // Digging: the trail of earth carriers, strongest where they dig
         new(0.40f, 30, false),    // BroodQueen
         new(0.25f, 300, false),   // Waste
         new(0.12f, 600, true),    // Temperature

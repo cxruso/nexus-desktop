@@ -14,7 +14,7 @@ namespace NexusDesktop.Colony.Persistence;
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 7;
+    public const int Version = 8;
     const int Oldest = 6;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
@@ -80,7 +80,7 @@ public static class ColonyFormat
             w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
             w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
             w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil); w.Write(a.Scouts); w.Write(a.FoundMark);
-            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil);
+            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil); w.Write(a.NoDigUntil); w.Write(a.DigDone);
             Write(w, a.Rng);
         }
 
@@ -104,6 +104,7 @@ public static class ColonyFormat
         foreach (var (id, n) in sim.Nature) { w.Write(id); w.Write(n.Nectar); w.Write(n.Insects); }
         w.Write(sim.NextDishId); w.Write(sim.Dishes.Count);
         foreach (var d in sim.Dishes) { w.Write(d.Id); w.Write(d.Enclosure); w.Write(d.X); w.Write(d.Y); w.Write(d.Sips); }
+        w.Write(sim.SoilDug);
         w.Flush();
         return m.ToArray();
     }
@@ -131,7 +132,7 @@ public static class ColonyFormat
             lastEnclosure = id;
             cells += width * height;
             Check(cells <= ColonySim.MaxCells, "more cells than a colony can have");
-            var e = new Enclosure(id, width, height, climate);
+            var e = new Enclosure(id, width, height, climate, seed);
             var materials = new byte[width * height];
             r.BaseStream.ReadExactly(materials);
             e.LoadCells(materials);
@@ -159,6 +160,7 @@ public static class ColonyFormat
             a.Tends = r.ReadInt64(); a.NoMealUntil = r.ReadInt64();
             a.Water = 1;
             if (version >= 7) { a.Water = r.ReadSingle(); a.Sips = r.ReadByte(); a.NoWaterUntil = r.ReadInt64(); }
+            if (version >= 8) { a.NoDigUntil = r.ReadInt64(); a.DigDone = r.ReadInt64(); }
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
@@ -224,8 +226,11 @@ public static class ColonyFormat
                 dishes.Add(d);
             }
         }
+        long soilDug = version >= 8 ? r.ReadInt64() : 0;
+        Check(soilDug >= 0, "an impossible amount of soil dug");
         var sim = new ColonySim(seed, tick, nextEnclosure, nextAnt, nextFood, ordered, ants, food);
         sim.LoadLife(pace, nextBrood, world, tally, brood, corpses, nature, nextDish, dishes);
+        sim.SoilDug = soilDug;
         return sim;
     }
 

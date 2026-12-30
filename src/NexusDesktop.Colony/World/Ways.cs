@@ -16,11 +16,21 @@ sealed class Ways
 
     readonly Enclosure _e;
     readonly Dictionary<int, byte[]> _maps = new();
+    readonly List<int> _old = new();
     readonly int[] _queue = new int[Side * Side];
 
     public Ways(Enclosure e) => _e = e;
 
     public void Forget() => _maps.Clear();
+
+    /// <summary>Forgets the maps that a change in this cell could matter to.</summary>
+    public void Forget(int x, int y)
+    {
+        _old.Clear();
+        foreach (int key in _maps.Keys)
+            if (Math.Abs(key % _e.Width - x) <= Radius + 1 && Math.Abs(key / _e.Width - y) <= Radius + 1) _old.Add(key);
+        foreach (int key in _old) _maps.Remove(key);
+    }
 
     /// <summary>Steps from a cell to a place along footholds; -1 if there is no way within <see cref="Radius"/>.</summary>
     public int Steps(int fromX, int fromY, int toX, int toY)

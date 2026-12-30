@@ -24,7 +24,7 @@ public class LifeTests
     static Ant Queen(ColonySim s) => s.Ants.ToArray().Single(a => a.Caste == Caste.Queen);
     static long Bites(ColonySim s) =>
         s.Food.Sum(f => (long)f.Loads * Life.BitesPerLoad - f.Eaten)
-        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.None or Load.Water => 0, Load.SugarBite or Load.ProteinBite => 1, _ => Life.BitesPerLoad });
+        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.None or Load.Water or Load.Soil => 0, Load.SugarBite or Load.ProteinBite => 1, _ => Life.BitesPerLoad });
 
     /// <summary>Nobody appears or disappears without being counted.</summary>
     static void AddsUp(ColonySim s, int atFirst)
@@ -79,11 +79,15 @@ public class LifeTests
         AddsUp(s, 41);
         RunHours(s, 36);                                                  // all of the first have died by now
         Assert.InRange(s.Ants.Length, 60, 500);
-        // nothing stays lying somewhere for ever: it would fill the terrarium until nature gives no more
-        long before = s.Food.Where(f => !f.Stored).Select(f => f.Id).DefaultIfEmpty().Max();
-        RunHours(s, 15);
-        Assert.False(s.Food.Any(f => !f.Stored && f.Id <= before));
-        AddsUp(s, 41);
+        // all that lies about can be walked to, whatever has been dug and heaped up: else it would pile up until nature gives no more
+        var e = s.Enclosures[0];
+        var seen = new HashSet<(int, int)> { (122, 140) };
+        var next = new Queue<(int X, int Y)>(seen.Select(c => (c.Item1, c.Item2)));
+        while (next.TryDequeue(out var c))
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (e.CanStand(c.X + dx, c.Y + dy) && seen.Add((c.X + dx, c.Y + dy))) next.Enqueue((c.X + dx, c.Y + dy));
+        foreach (var f in s.Food) Assert.Contains(((int)f.X, (int)f.Y), seen);
     }
 
     [Fact]

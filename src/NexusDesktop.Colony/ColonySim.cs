@@ -126,6 +126,7 @@ public sealed partial class ColonySim
     void Do(ref Ant a, Enclosure e, AntAct act, in Senses senses)
     {
         int at = a.Target == 0 ? -1 : FindFood(a.Target);
+        if (act != AntAct.Dig) a.DigDone = 0;
         if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target || a.Behaviour is Behaviour.Eat) { a.Target = 0; a.BusyUntil = 0; }
 
         if (act == AntAct.Claim && a.Target == 0 && a.Carries == Load.None && senses.Food.Id != 0 && FindFood(senses.Food.Id) is >= 0 and var wanted)
@@ -147,6 +148,23 @@ public sealed partial class ColonySim
                 a.Target = 0; a.BusyUntil = 0;
             }
         }
+        else if (act == AntAct.Dig && a.Carries == Load.None && senses.DigSpot.X != 0)
+        {
+            // a grain takes its time; the spot may change meanwhile
+            if (a.DigDone == 0) a.DigDone = Tick + DigTicks;
+            else if (Tick >= a.DigDone)
+            {
+                a.DigDone = 0;
+                var (x, y) = senses.DigSpot;
+                if (e.MaterialAt(x, y) == Material.Soil && e.SetMaterial(x, y, Material.Open))
+                {
+                    a.Carries = Load.Soil;
+                    a.FoodMark = a.FoundMark = FullMark;
+                    SoilDug++;
+                }
+            }
+        }
+        else if (act == AntAct.DropSoil && a.Carries == Load.Soil) DropSoil(ref a, e);
         else if (act == AntAct.Store && a.Carries is Load.Sugar or Load.Protein && Store(a))
         {
             a.Carries = Load.None;
@@ -166,7 +184,7 @@ public sealed partial class ColonySim
             // also with time, and faster than the trail itself fades: or an ant looking about for a place to unload would
             // mark the nest stronger than the way to the food
             a.FoodMark *= FoodMarkFades;
-            e.TopUp(a.Carries == Load.Water ? FieldId.WaterTrail : FieldId.FoodTrail, a.X, a.Y, a.FoodMark);
+            e.TopUp(a.Carries switch { Load.Water => FieldId.WaterTrail, Load.Soil => FieldId.Digging, _ => FieldId.FoodTrail }, a.X, a.Y, a.FoodMark);
         }
         if (a.Caste == Caste.Queen) e.TopUp(FieldId.BroodQueen, a.X, a.Y, FullMark);
     }
@@ -179,6 +197,41 @@ public sealed partial class ColonySim
     /// <summary>Cells.</summary>
     const float CutReach = 1.5f;
     const int CutTicks = 3 * ColonyClock.TicksPerSecond;
+
+    const int DigTicks = 4 * ColonyClock.TicksPerSecond;
+    /// <summary>One grain in so many adds to the mound; the rest trickles away between the grass, or it would grow over everything.</summary>
+    const int GrainsPerCell = 4;
+
+    /// <summary>Cells of soil dug by ants so far.</summary>
+    public long SoilDug { get; internal set; }
+
+    /// <summary>Lets go of a grain, if this is a place for it. Not on anybody, nor on food or a dish.</summary>
+    void DropSoil(ref Ant a, Enclosure e)
+    {
+        int side = MathF.Cos(a.Heading) >= 0 ? 1 : -1;
+        if (e.MaterialAt((int)a.X, (int)a.Y) != Material.Open || e.Settles((int)a.X + side, (int)a.Y) is not var (x, y))
+        {
+            // up a tree with it: it just falls and is lost
+            if (Tick - a.BehaviourTick > 20 * ColonyClock.TicksPerSecond) LetGo(ref a);
+            return;
+        }
+        foreach (var d in _dishes) if (d.Enclosure == e.Id && MathF.Abs(d.X - x) <= WaterDish.Half + 3) return;
+        if (a.Rng.NextFloat() < 1f / GrainsPerCell)
+        {
+            foreach (ref readonly var other in Ants) if (other.Enclosure == e.Id && (int)other.X == x && (int)other.Y == y) return;
+            foreach (var f in _food) if (f.Enclosure == e.Id && MathF.Abs(f.X - x) < 2 && MathF.Abs(f.Y - y) < 3) return;
+            foreach (var c in _corpses) if (c.Enclosure == e.Id && (int)c.X == x && (int)c.Y == y) return;
+            foreach (ref readonly var b in Brood) if (b.Enclosure == e.Id && (int)b.X == x && (int)b.Y == y) return;
+            e.SetMaterial(x, y, Material.Soil);
+        }
+        LetGo(ref a);
+    }
+
+    void LetGo(ref Ant a)
+    {
+        a.Carries = Load.None; a.FoodMark = 0;
+        RuleAnts.AfterDropping(ref a, Tick);
+    }
 
     int FindFood(long id) { for (int i = 0; i < _food.Count; i++) if (_food[i].Id == id) return i; return -1; }
 
@@ -274,7 +327,7 @@ public sealed partial class ColonySim
                 if (!c.Climate.IsValid) return "impossible climate";
                 if (_enclosures.Count >= MaxEnclosures) return $"there are already {MaxEnclosures} enclosures";
                 if (_enclosures.Sum(e => (long)e.Width * e.Height) + (long)c.Width * c.Height > MaxCells) return $"all enclosures together have at most {MaxCells} cells";
-                _enclosures.Add(new Enclosure(NextEnclosureId++, c.Width, c.Height, c.Climate));
+                _enclosures.Add(new Enclosure(NextEnclosureId++, c.Width, c.Height, c.Climate, Seed));
                 return null;
 
             case SetClimate c:
