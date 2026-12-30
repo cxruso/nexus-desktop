@@ -122,6 +122,9 @@ sealed class ViewerServer : IDisposable
         if (j.GetProperty("tool").GetString() == "climate")
             return new SetClimate(enclosure, new Climate(j.GetProperty("temperature").GetSingle(), j.GetProperty("humidity").GetSingle(), j.GetProperty("light").GetSingle()));
 
+        if (j.GetProperty("tool").GetString() == "pace") return new SetPace(j.GetProperty("pace").GetSingle());
+        if (j.GetProperty("tool").GetString() == "nature") return new SetNature(enclosure, j.GetProperty("on").GetBoolean() ? Nature.Default : default);
+
         float x = j.GetProperty("x").GetSingle(), y = j.GetProperty("y").GetSingle();
         int size = Math.Clamp(j.GetProperty("size").GetInt32(), 1, 40);
         SetMaterial Brush(Material m) => new(enclosure, (int)MathF.Floor(x) - size / 2, (int)MathF.Floor(y) - size / 2, size, size, m);

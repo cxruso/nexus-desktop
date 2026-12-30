@@ -244,7 +244,7 @@ public sealed partial class ColonySim
         {
             var a = _ants[i];
             if (a.Health > 0) continue;
-            Journal?.Note(a, Tick);
+            Journal?.NoteDeath(a, Tick);
             if (a.Thought.Reason == Reason.Starved) _tally.Starved++; else _tally.DiedOld++;
             if (_corpses.Count < MaxCorpses) _corpses.Add(new Corpse { AntId = a.Id, Enclosure = a.Enclosure, X = a.X, Y = a.Y, Caste = a.Caste });
             // what it carried is there for others

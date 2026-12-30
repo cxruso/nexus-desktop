@@ -152,6 +152,17 @@ public class LifeTests
     }
 
     [Fact]
+    public void The_journal_forgets_all_but_the_last_of_the_dead()
+    {
+        var journal = new Journal();
+        var s = Headquarters(1, 1_000, 600);
+        s.Journal = journal;
+        s.Run(6_000);
+        Assert.True(s.Tally.DiedOld + s.Tally.Starved > Journal.Dead);
+        Assert.InRange(Enumerable.Range(1, 2_000).Count(id => journal.Of(id).Count > 0), Journal.Dead, Journal.Dead + s.Ants.Length);
+    }
+
+    [Fact]
     public void The_young_look_after_the_brood_and_the_old_go_out()
     {
         var s = Headquarters(5, 20, 60, sugar: 60, protein: 80, nature: true);

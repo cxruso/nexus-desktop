@@ -29,11 +29,16 @@ static class Frame
 
         var info = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length, Stored = c.StoredLoads,
+            c.Tick, c.Seconds, Seed = c.Seed.ToString(), Total = c.Ants.Length, c.Pace, c.Tally,
+            Nature = c.Nature.TryGetValue(e.Id, out var nature) && nature != default,
+            Sugar = Stored(c, FoodKind.Sugar), Protein = Stored(c, FoodKind.Protein),
             Speed = runner.Speed, runner.Paused, Measured = runner.MeasuredSpeed, runner.Notes,
             Enclosures = c.Enclosures.Select(x => x.Id), Enclosure = e.Id, e.Width, e.Height, e.Climate, Ants = count,
             Field = light ? show : field?.ToString(), Low = low, High = high,
             Food = c.Food.Where(x => x.Enclosure == e.Id).Select(x => new { x.Id, x.X, x.Y, Kind = x.Kind.ToString(), x.Loads, x.Stored }),
+            // x, y, stage, how far it is (0..1), whether it is hungry
+            Brood = c.Brood.ToArray().Where(x => x.Enclosure == e.Id).Select(x => new[] { Round(x.X), Round(x.Y), (int)x.Stage, Round((float)x.Grown), x.Hungry ? 1 : 0 }),
+            Dead = c.Corpses.Where(x => x.Enclosure == e.Id).Select(x => new[] { Round(x.X), Round(x.Y), (int)x.Caste }),
             Selected = Describe(c, selected),
         }, Json);
 
@@ -53,6 +58,9 @@ static class Frame
         w.Flush();
         return m.ToArray();
     }
+
+    static int Stored(ColonySim c, FoodKind kind) => c.Food.Where(f => f.Stored && f.Kind == kind).Sum(f => f.Loads);
+    static double Round(float v) => Math.Round(v, 2);
 
     /// <summary>The field as 0..255 between its lowest and highest value; for a scent the lowest is always 0.</summary>
     static (float Low, float High) Scale(Enclosure e, FieldId id, byte[] to)
@@ -85,12 +93,22 @@ static class Frame
             {
                 What = what, Why = why,
                 Before = c.Journal!.Of(id).Select(j => { var (w, y) = j.Thought.Explain(); return new { j.Tick, What = w, Why = y, j.X, j.Y }; }),
-                a.Id, Caste = a.Caste.ToString(), a.Enclosure, a.X, a.Y, a.Heading, a.Speed,
-                AgeSeconds = (c.Tick - a.BornTick) * (double)ColonyClock.TickSeconds,
+                a.Id, a.AgeHours, a.LifeHours, a.Energy, a.Health, Protein = a.Caste == Caste.Queen ? a.Protein : (float?)null, Caste = a.Caste.ToString(), a.Enclosure, a.X, a.Y, a.Heading, a.Speed,
                 Behaviour = a.Behaviour.ToString(), BehaviourSeconds = (c.Tick - a.BehaviourTick) * (double)ColonyClock.TickSeconds,
                 a.WantHeading, Falling = !e.CanStand(a.X, a.Y),
                 Carries = a.Carries.ToString(), Cutting = a.BusyUntil != 0, a.Eagerness, FoodNear = s.Food.Id != 0,
                 s.AntsNear, s.Crowding, s.Temperature, s.Humidity, s.Light, s.Underground, s.SoilNear, Scents = scents,
+            };
+        }
+        // an ant that has died while it was looked at: how it ended, and what it did before that
+        var past = id == 0 ? [] : c.Journal!.Of(id).ToArray();
+        if (past.Length > 0 && past[^1].Thought.Reason is Reason.DiedOld or Reason.Starved)
+        {
+            var (what, why) = past[^1].Thought.Explain();
+            return new
+            {
+                Dead = true, What = what, Why = why, Id = id, Caste = "Ant", past[^1].X, past[^1].Y,
+                Before = past.Select(j => { var (w, y) = j.Thought.Explain(); return new { j.Tick, What = w, Why = y, j.X, j.Y }; }),
             };
         }
         return null;

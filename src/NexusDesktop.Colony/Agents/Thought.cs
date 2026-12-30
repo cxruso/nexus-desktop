@@ -105,7 +105,11 @@ public sealed class Journal(int perAnt = 40)
     /// <summary>What interrupts something for less than this is left out: an ant that shifts in its sleep has not changed its mind.</summary>
     const int Blip = 3 * ColonyClock.TicksPerSecond;
 
+    /// <summary>So many of the dead are remembered, the latest.</summary>
+    public const int Dead = 500;
+
     readonly Dictionary<long, List<JournalEntry>> _entries = new();
+    readonly Queue<long> _dead = new();
 
     /// <summary>Oldest first; empty for an ant it doesn't know.</summary>
     public IReadOnlyList<JournalEntry> Of(long antId) => _entries.TryGetValue(antId, out var l) ? l : Array.Empty<JournalEntry>();
@@ -117,6 +121,14 @@ public sealed class Journal(int perAnt = 40)
         if (l.Count > 1 && Same(l[^2].Thought, a.Thought) && tick - l[^1].Tick < Blip) { l.RemoveAt(l.Count - 1); return; }
         if (l.Count >= perAnt) l.RemoveAt(0);
         l.Add(new(tick, a.Thought, a.X, a.Y));
+    }
+
+    /// <summary>The last note of an ant that has died.</summary>
+    internal void NoteDeath(in Ant a, long tick)
+    {
+        Note(a, tick);
+        _dead.Enqueue(a.Id);
+        if (_dead.Count > Dead) _entries.Remove(_dead.Dequeue());
     }
 
     /// <summary>The way home by the marks and then by the queen's scent is one way.</summary>

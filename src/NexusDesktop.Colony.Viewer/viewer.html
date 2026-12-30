@@ -34,6 +34,8 @@
   #before button { width:100%; text-align:left; background:none; border:0; border-radius:0 5px 5px 0; padding:5px 8px; display:grid; grid-template-columns:44px 1fr auto; gap:0 6px; }
   #before button:hover { background:#282d32; } #before button[aria-expanded=true] { background:#282d32; box-shadow:-2px 0 0 var(--accent); }
   #before time, #before .for { color:var(--quiet); font-variant-numeric:tabular-nums; } #before .because { grid-column:2/-1; color:var(--quiet); }
+  .key i { display:inline-block; width:9px; height:7px; border-radius:4px; margin:0 4px 1px 0; } .key span { white-space:nowrap; margin-right:8px; }
+  label input[type=checkbox] { width:auto; }
   summary { cursor:pointer; margin:14px 0 4px; font-weight:600; font-size:13px; }
   @media (max-width:700px) {
     body { grid-template:auto 44vh 1fr / 1fr; grid-template:auto 44dvh 1fr / 1fr; }
@@ -48,7 +50,7 @@
   <div class="group"><button id="pause">Pause</button><button id="step" title="One tick (.)">One tick</button></div>
   <div class="group" id="speeds"></div>
   <button id="save">Save</button>
-  <div class="stats"><span>time <b id="time">–</b></span><span>tick <b id="tick">–</b></span><span>ants <b id="count">–</b></span><span>stored <b id="stored">–</b></span><span>runs at <b id="measured">–</b></span></div>
+  <div class="stats"><span>time <b id="time">–</b></span><span>tick <b id="tick">–</b></span><span>ants <b id="count">–</b></span><span>brood <b id="brood">–</b></span><span>born <b id="born">–</b></span><span>died <b id="died">–</b></span><span title="sugar and protein in the nest">stored <b id="stored">–</b></span><span>runs at <b id="measured">–</b></span></div>
 </header>
 <main><canvas id="view"></canvas><div id="lost" hidden>The viewer program has ended or can't be reached. Trying again…</div></main>
 <aside>
@@ -57,13 +59,18 @@
     <h3 id="what"></h3><p class="why" id="why"></p>
     <h2>Before that</h2>
     <ol id="before"></ol>
-    <details><summary>Everything it senses</summary><div id="senses"></div></details>
+    <details id="all"><summary>Everything it senses</summary><div id="senses"></div></details>
   </div>
   <h2>Tool</h2>
   <div class="tools" id="tools"></div>
   <label>Brush size <input id="size" type="number" min="1" max="40" value="5"></label>
   <p class="quiet">Click an ant to see what it does and why; dim ones are resting. Drag to move, scroll or pinch to zoom, 0 to fit.</p>
   <p id="note" role="status"></p>
+  <h2>Life</h2>
+  <label>Speed of life <select id="pace"><option value="0">stands still</option><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option><option value="20">20×</option></select></label>
+  <label>Terrarium gives food <input id="nature" type="checkbox"></label>
+  <p class="quiet" id="lifespan"></p>
+  <p class="quiet key"><span><i style="background:#f4f1ea;width:5px"></i>egg</span> <span><i style="background:#e6d9a8"></i>larva</span> <span><i style="background:#e0795c"></i>hungry larva</span> <span><i style="background:#b08a5e"></i>pupa</span> <span><i style="background:#6b7178"></i>dead</span></p>
   <h2>Show</h2>
   <label>Field <select id="field"></select></label>
   <div id="legend"><div class="ramp"></div><div class="ends"><span id="low"></span><span id="high"></span></div></div>
@@ -80,6 +87,7 @@ const $ = id => document.getElementById(id);
 const canvas = $('view'), g = canvas.getContext('2d'), cellsCanvas = document.createElement('canvas');
 const TOOLS = { look:'Look', dig:'Dig', soil:'Soil', stone:'Stone', sugar:'Sugar', protein:'Protein', ants:'10 workers' };
 const FIELDS = { '':'none', Home:'Home scent', FoodTrail:'Food trail', Alarm:'Alarm', Recruitment:'Recruitment', Digging:'Digging', BroodQueen:'Brood and queen', Waste:'Waste', Temperature:'Temperature', Humidity:'Humidity', Light:'Light' };
+const CARRIES = { None:'nothing', Sugar:'sugar', Protein:'protein', SugarBite:'a bite of sugar', ProteinBite:'a bite of protein' };
 const CLIMATE = new Set(['Temperature', 'Humidity']), SENSED = ['FoodTrail', 'Home', 'Alarm', 'Recruitment', 'Digging', 'BroodQueen', 'Waste'];
 const MATERIAL = [[30,36,42],[122,90,62],[128,132,136],[70,92,104],[58,44,33],[104,74,46],[62,104,58]];     // open, soil, stone, glass, dug, wood, leaf
 const passable = m => m === 0 || m > 3;
@@ -118,6 +126,8 @@ $('step').onclick = () => { paused = true; pressed(); post('/step'); };
 $('follow').onclick = () => { follow = !follow; if (follow && view && view.s < 8) view = { ...view, s:8 }; pressed(); };
 $('save').onclick = () => post('/save');
 $('enclosure').onchange = () => { enclosure = +$('enclosure').value; view = null; };
+$('pace').onchange = () => { post('/command', { tool:'pace', enclosure, pace:+$('pace').value }); $('pace').blur(); };
+$('nature').onchange = () => post('/command', { tool:'nature', enclosure, on:$('nature').checked });
 $('climate').onclick = () => post('/command', { tool:'climate', enclosure, temperature:+$('temperature').value, humidity:+$('humidity').value / 100, light:+$('light').value / 100 });
 addEventListener('keydown', e => {
   if (e.target.matches('input,select') || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -168,8 +178,21 @@ function draw() {
   for (const f of food) {
     const size = 1 + Math.sqrt(f.loads) * .35;
     g.fillStyle = f.kind === 'Sugar' ? '#f4d35e' : '#d8745a';
-    g.beginPath(); g.arc(f.x, f.y, size, 0, 7); g.fill();
+    g.beginPath();
+    if (f.stored) g.ellipse(f.x, Math.floor(f.y) + 1, size * 1.5, size * .8, 0, Math.PI, 0);      // a heap on the floor
+    else g.arc(f.x, f.y, size, 0, 7);
+    g.fill();
   }
+  for (const [x, y, caste] of frame.info.dead) {
+    const size = CASTE[caste][2];
+    g.strokeStyle = '#6b7178'; g.lineCap = 'round'; g.lineWidth = .7 * size;
+    g.beginPath(); g.moveTo(x - .7 * size, y); g.lineTo(x + .5 * size, y); g.stroke();
+  }
+  frame.info.brood.forEach(([x, y, stage, grown, hungry], k) => {           // they lie in one row: drawn as a heap
+    const size = stage === 0 ? .35 : stage === 1 ? .45 + .4 * grown : .85;
+    g.fillStyle = stage === 0 ? '#f4f1ea' : stage === 2 ? '#b08a5e' : hungry ? '#e0795c' : '#e6d9a8';
+    g.beginPath(); g.ellipse(x, y - k * 7 % 5 * .55, size, size * .65, 0, 0, 7); g.fill();
+  });
   if (spot) {                                                                // where the chosen moment was
     g.strokeStyle = '#e8a13a'; g.lineWidth = 2 / view.s; g.setLineDash([5 / view.s, 4 / view.s]);
     g.beginPath(); g.arc(spot.x, spot.y, Math.max(4, 11 / view.s), 0, 7); g.stroke(); g.setLineDash([]);
@@ -182,7 +205,7 @@ function draw() {
     g.beginPath(); g.moveTo(a.x - dx * .8, a.y - dy * .8); g.lineTo(a.x + dx * .4, a.y + dy * .4); g.stroke();
     g.lineWidth = .22 * size;                                                // the head end, so you see where it goes
     g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(a.x + dx * 1.3, a.y + dy * 1.3); g.stroke();
-    if (a.load) { g.fillStyle = a.load === 1 ? '#f4d35e' : '#e0795c'; g.beginPath(); g.arc(a.x + dx * 1.1, a.y + dy * 1.1, .7, 0, 7); g.fill(); }
+    if (a.load) { g.fillStyle = a.load % 2 ? '#f4d35e' : '#e0795c'; g.beginPath(); g.arc(a.x + dx * 1.1, a.y + dy * 1.1, a.load > 2 ? .4 : .7, 0, 7); g.fill(); }
     if (a.id === selected) { g.strokeStyle = '#fff'; g.lineWidth = 1.5 / view.s; g.beginPath(); g.arc(a.x, a.y, 3 * size, 0, 7); g.stroke(); }
     g.globalAlpha = 1;
   }
@@ -190,11 +213,20 @@ function draw() {
 
 // --- the page ---
 const clock = s => [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':');
+const span = h => h >= 48 ? `${Math.round(h / 24)} days` : h >= 1.5 ? `${+h.toFixed(1)} hours` : `${Math.round(h * 60)} minutes`;
 const number = v => v === 0 ? '0' : Math.abs(v) < .01 ? v.toExponential(1) : v.toFixed(2);
 function showInfo(i) {
   $('time').textContent = clock(i.seconds); $('tick').textContent = i.tick.toLocaleString('en');
   $('count').textContent = i.total === i.ants ? i.total : `${i.ants} of ${i.total}`;
-  $('stored').textContent = i.stored;
+  $('stored').textContent = `${i.sugar} + ${i.protein}`;
+  $('brood').textContent = i.brood.length; $('born').textContent = i.tally.born; $('died').textContent = i.tally.diedOld + i.tally.starved;
+  $('died').parentNode.title = `${i.tally.diedOld} of old age, ${i.tally.starved} of hunger; ${i.tally.broodLost} brood lost`;
+  if (document.activeElement !== $('pace')) {
+    if (![...$('pace').options].some(o => +o.value === i.pace)) $('pace').add(new Option(i.pace + '×', i.pace));
+    $('pace').value = i.pace;
+  }
+  $('nature').checked = i.nature;
+  $('lifespan').textContent = i.pace ? `From egg to ant takes about ${span(2.5 / i.pace)} of colony time, and a worker lives about ${span(30 / i.pace)}.` : 'Nobody gets hungry, older or born.';
   $('measured').textContent = i.paused ? 'paused' : (i.measured < 10 ? i.measured.toFixed(1) : Math.round(i.measured).toLocaleString('en')) + '×';
   if (performance.now() > noteUntil) $('note').textContent = '';
   const last = i.notes.at(-1), n = i.notes.join('|');
@@ -242,9 +274,11 @@ function showAnt(a, tick) {
       li.append(b); return li;
     }).reverse());
   }
-  const rows = [['Age', clock(a.ageSeconds)], ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
+  $('all').hidden = !!a.dead;
+  if (a.dead) return;
+  const rows = [['Age', `${number(a.ageHours)} of ${number(a.lifeHours)} h`], ['Energy', Math.round(a.energy * 100) + ' %'], ['Health', Math.round(a.health * 100) + ' %'], ...(a.protein == null ? [] : [['Protein for eggs', Math.round(a.protein * 100) + ' %']]), ['Position', `${a.x.toFixed(1)}, ${a.y.toFixed(1)}`],
     ['Heading', Math.round(a.heading * 180 / Math.PI) + '°'], ['Speed', a.speed.toFixed(1) + ' cells/s'],
-    ['Carries', a.carries === 'None' ? 'nothing' : a.carries.toLowerCase()], ['Eagerness', number(a.eagerness)],
+    ['Carries', CARRIES[a.carries]], ['Eagerness', number(a.eagerness)],
     ['Crowding', `${number(a.crowding)} (${a.antsNear} near)`], ['Temperature', number(a.temperature)], ['Humidity', number(a.humidity)], ['Light', number(a.light)],
     ['Underground', a.underground ? 'yes' : 'no'], ['Soil in reach', a.soilNear ? 'yes' : 'no'], ['Food in reach', a.foodNear ? 'yes' : 'no'],
     ...SENSED.map(k => [FIELDS[k], a.scents[k].level ? `${number(a.scents[k].level)}, slope ${number(a.scents[k].slope)}` : '0'])];
