@@ -64,7 +64,7 @@ public enum SkyEventChange { None, Started, Advanced, Ended }
 public sealed class SkyEventEngine
 {
     public const string KindTde = "tde";
-    public const int GeneratorVersion = 6;   // with tde-generator.js's GENERATOR_VERSION (3: orbits placed by the Phase 7 choreography; 4: a minute longer approach; 5: an integrated capture path; 6: the last 40 s kept in view)
+    public const int GeneratorVersion = 7;   // with tde-generator.js's GENERATOR_VERSION (3: orbits placed by the Phase 7 choreography; 4: a minute longer approach; 5: an integrated capture path; 6: the last 40 s kept in view; 7: 0-5 orbits spiralling in, always closing in and speeding up)
     /// <summary>The default gap between natural events in desktop-visible seconds: 8 to 16 hours, uniform (the user, D84).</summary>
     public const double MinGap = 8 * 3600, MaxGap = 16 * 3600;
     /// <summary>The range the user can set (D96): hours, in half-hour steps. The same number twice: always that long.</summary>

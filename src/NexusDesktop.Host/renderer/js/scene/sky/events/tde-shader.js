@@ -19,7 +19,7 @@ const UNIFORMS = /* glsl */`
   uniform float uStarOn; uniform vec3 uStarPos, uStarAxis; uniform float uStarA, uStarB; uniform vec3 uStarCol; uniform float uStarSeed, uStarPx, uStarWind, uCoronaFar;
   uniform vec3 uStarGlowCol; uniform float uStarGlowR, uStarRound; uniform vec3 uBlastCol, uLeftCol; uniform float uBlastR;
   uniform vec3 uStarLit, uImpPos, uImpFlash, uImpRing, uImpHot; uniform float uImpAge, uImpRingK;
-  uniform float uFlare, uHeat, uTurb, uSpinW, uCapK, uFlareRoom, uFlareRoomK; uniform vec3 uFlareHalo; uniform vec3 uHotCol; uniform vec4 uBlobA[8]; uniform vec4 uBlobB[8];
+  uniform float uFlare, uHeat, uTurb, uSpinW, uCapK, uFlareRoom, uFlareRoomK; uniform vec3 uFlareHalo; uniform vec3 uHotCol, uFlareTint, uFlareTintIn; uniform float uFlareMax, uFlareOut; uniform vec4 uBlobA[8]; uniform vec4 uBlobB[8];
   uniform float uJetOn; uniform vec3 uJetAxis; uniform float uJetLenP, uJetLenN, uJetW, uJetOpen, uJetPow, uJetGamma, uJetKnot, uJetBoostP, uJetBoostN;
 `;
 
@@ -64,6 +64,20 @@ const FUNCTIONS = /* glsl */`
       a *= 0.5;
     }
     return s;
+  }
+  // sunspots (16.12.): small round spots, each a dark umbra in a lighter penumbra, on a few of a Worley lattice's
+  // cells (the product of two value noises it replaced merged, on some giants, into one large blotch with straight
+  // edges along the noise's grid); 0 .. ~0.9
+  float sSpots(vec3 p, float seed) {
+    vec3 i = floor(p), f = fract(p);
+    float d = 0.0;
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec3 o = vec3(float(x), float(y), float(z)), h = sHash3(i + o + seed);
+      if (h.z > 0.3) continue;   // most cells have none
+      float rr = 0.24 + 0.2 * h.x, dist = length(o + h - f);
+      d = max(d, 0.55 * smoothstep(rr, rr * 0.7, dist) + 0.45 * smoothstep(rr * 0.45, rr * 0.25, dist));
+    }
+    return d;
   }
   // turns v about the unit axis k by a (Rodrigues)
   vec3 sTurn(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
@@ -112,7 +126,7 @@ const FUNCTIONS = /* glsl */`
     // how many pixels across a granule is (uStarPx: a pixel in star radii): finer detail fades out before it would shimmer
     float gScale = 13.0, cellPx = 1.0 / (gScale * max(uStarPx, 1e-4));
     // granulation: bright cells with dark lanes, slowly changing; strong on cool stars, faint on hot ones
-    float tt = uEvT * 0.15;   // boiling (0.05 until section 4: too slow to see)
+    float tt = uEvT * 0.35;   // boiling (0.05 until section 4: too slow to see; 0.15 until 16.12.: the user, "on fire")
     float gran = smoothstep(0.0, 0.55, sCells(sp * gScale + vec3(uStarSeed, 0.0, tt)));
     float fine = vnoise(sp * 23.0 + uStarSeed - tt * 2.0);
     float big = vnoise(sp * 2.6 + uStarSeed * 0.5 + tt * 0.3);   // large-scale mottling, every star
@@ -120,24 +134,26 @@ const FUNCTIONS = /* glsl */`
     float gk = mix(0.2, 0.08, hot) * smoothstep(1.5, 4.0, cellPx) * mix(1.0, 0.35, smoothstep(6.0, 14.0, cellPx));
     float tex = (1.0 + gk * (gran - 0.55) * 2.0) * (1.0 + 0.1 * (fine - 0.5) * smoothstep(0.8, 3.0, cellPx / 3.3))
               * (1.0 + mix(0.22, 0.14, hot) * (big - 0.5));
-    // starspots on the cool stars: dark umbrae in lighter penumbrae, turning with the surface
+    // starspots on the cool stars, turning with the surface: in a belt either side of its equator, as on the Sun
     float actA = 0.0, actK = 0.0;   // the activity below, applied after the colour steps
-    float sn = vnoise(sp * 3.4 + uStarSeed * 1.3 + 11.0) * vnoise(sp * 1.3 - uStarSeed + 4.0) * 1.6;
-    float spots = smoothstep(0.7, 0.76, sn) * 0.3 + smoothstep(0.77, 0.83, sn) * 0.4;
-    tex *= 1.0 - spots * smoothstep(0.55, 0.05, hot) * smoothstep(1.0, 3.0, cellPx * gScale / 5.0);
+    float lat = abs(dot(sp, spin));
+    float belt = smoothstep(0.06, 0.18, lat) * smoothstep(0.62, 0.42, lat);
+    float spots = sSpots(sp * 2.6 + uStarSeed * 0.31, floor(uStarSeed * 7.0)) * belt;
+    spots *= smoothstep(0.55, 0.05, hot) * smoothstep(1.0, 3.0, cellPx * gScale / 5.0);
+    tex *= 1.0 - 0.85 * spots;
     // activity (section 4, the user 14.12.: an active star, not a rock): the surface mostly bright, crossed by thin
     // brighter creases of plasma that drift and change (sPlasma), brighter still in a few active regions, where knots
     // flare up and fade each on a clock of its own; the gaps between creases only a little darker (large dark patches
     // read as continents: the first try looked like a moon). Fades out where it would be finer than about a pixel.
     {
-      float at = uEvT * 0.06;
+      float at = uEvT * 0.22;   // 0.06 until 16.12. (the user: it should look like it is on fire; a little movement does it)
       float pl = sPlasma(sp * 4.0 + uStarSeed * 0.37, at);
       float act = smoothstep(0.5, 0.8, vnoise(sp * 1.7 + uStarSeed * 0.71 + vec3(0.0, at * 0.3, 0.0)));
       float kn = vnoise(sp * 11.0 + uStarSeed * 1.9);
       float knots = smoothstep(0.55, 0.85, kn) * pow(0.5 + 0.5 * sin(uEvT * 0.9 + kn * 47.0), 6.0) * (0.15 + act);
       float seen = smoothstep(1.2, 3.5, cellPx * gScale / 5.0);
       actK = mix(1.0, 0.8, hot) * seen;
-      actA = 2.0 * (pl - 0.3) * (0.7 + 0.6 * act) + 0.12 * act + 0.9 * knots;
+      actA = (2.6 * (pl - 0.3) * (0.7 + 0.6 * act) + 0.12 * act + 0.9 * knots) * (1.0 - spots);   // no fire over a spot
     }
     // limb darkening as a power of mu (stronger than the Sun's quadratic law, so it reads as a ball in a few dozen
     // pixels; cool stars stronger), and the limb cooler: redder towards the edge, whiter in the middle
@@ -149,14 +165,17 @@ const FUNCTIONS = /* glsl */`
     float lumC = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3(max(lumC * 1.4, max(col.r, max(col.g, col.b)) * 0.9)), mix(0.2, 0.4, hot * hot) * mu * mu * mu * hot);
     // the cooler ones more saturated (tone mapping washes an orange body out to beige)
-    col = max(vec3(0.0), mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.0 + 0.45 * smoothstep(0.75, 0.15, hot)));
-    // the activity (above): brighter plasma whiter, darker plasma deeper in colour and dimmer, so it shows on a body
-    // already near white in its middle
+    // (16.12.: more, and some for every star: the yellow, white and giant ones came out beige)
+    col = max(vec3(0.0), mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.2 + 0.55 * smoothstep(0.75, 0.15, hot)));
+    // the activity (above), as fire: brighter plasma burns hotter (yellower on a cool star, whiter on a hot one) and
+    // keeps its colour, darker plasma deeper in colour and dimmer (until 16.12. the bright creases went grey-white,
+    // which made the surface look pale)
     {
       float a = actK * actA, l = dot(col, vec3(0.2126, 0.7152, 0.0722));
       vec3 deep = col * col / max(l, 1e-4);   // the same hue, more saturated
-      col = a > 0.0 ? mix(col, vec3(l) * 1.2 + col * 0.25, min(0.3, 0.15 * a * a)) * (1.0 + 0.7 * a)
-                    : mix(col, deep, min(1.0, -0.6 * a)) * (1.0 + 0.6 * a);
+      vec3 flame = col * mix(vec3(1.0, 1.45, 1.15), vec3(1.12, 1.12, 1.08), hot);
+      col = a > 0.0 ? mix(col, flame, min(1.0, 0.7 * a)) * (1.0 + 0.7 * a)
+                    : mix(col, deep, min(1.0, -0.8 * a)) * (1.0 + 0.6 * a);
       col = max(col, vec3(0.0));
     }
     // the disc's light on it: the inner disc's warm glow from the hole's side, falling off with distance, more as it flares
@@ -196,11 +215,16 @@ const FUNCTIONS = /* glsl */`
       ph = mod(ph + PI, 2.0 * PI) - PI;
       float dr = (r - ri) / (0.7 + 3.0 * (1.0 - exp(-t / 8.0))), wp = min(0.45 + 0.12 * t, 2.5);
       float hot = exp(-dr * dr) * mix(exp(-ph * ph / (wp * wp)), 0.3, uImpRingK);   // 0.3: the wound ring's level
-      add += uImpHot * mix(vec3(1.0, 0.92, 0.75), vec3(1.0, 0.45, 0.15), smoothstep(0.0, 6.0, t)) * hot;
+      // (reddened with the flare, 16.12.: left warm white, it spread a peach film over the crimson disc)
+      add += uImpHot * mix(vec3(1.0, 0.92, 0.75), vec3(1.0, 0.45, 0.15), smoothstep(0.0, 6.0, t)) * hot * mix(vec3(1.0), mix(uFlareTintIn, uFlareTint, smoothstep(R_IN * 1.1, R_OUT * 0.7, r)), uHeat);
       // only where the disc has gas: inside its inner edge rays fall into the hole, and light added there was lensed
       // round the shadow, filling it with a brown glow (the user saw it, 14.12.)
       add *= smoothstep(R_IN * 0.85, R_IN, r);
       dc.rgb += add;
+      // the disc and the patch together held below the flare's ceiling (uFlareMax) as the disc alone is: summed, they
+      // went past where the tone mapping turns red pink-white (16.12.); not in the blast's first seconds, which stay white
+      float mD = max(dc.r, max(dc.g, dc.b)), hM = 0.5 * uFlareMax, k = uHeat * smoothstep(2.0, 8.0, t);
+      if (mD > hM && k > 0.0) dc.rgb *= mix(1.0, (hM + hM * (1.0 - exp(-(mD - hM) / hM))) / mD, k);
       dc.a = max(dc.a, clamp(dot(add, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0));
     }
     return dc;
@@ -291,11 +315,17 @@ const FUNCTIONS = /* glsl */`
     float dens = exp(-rho2 / (w * w)) * path * ld / w + 0.18 * exp(-rho2 / (ws * ws)) * pathS * ld / ws;
     float side = sign(z);
     float L = smoothstep(1.5, 5.0, az) * (1.0 - smoothstep(uJetLen - 6.0, uJetLen + 4.0, az)) / (1.0 + az / 30.0);
-    float knots = 0.25 + 1.3 * pow(vnoise(vec3(az * 0.16 - uJetKnot, side * 7.0, 0.5)), 2.0) * (0.4 + 0.8 * vnoise(vec3(az * 0.05 - uJetKnot * 0.3, side * 3.0, 2.0)));
+    // (16.12., the user: more life, modestly brighter) the base brighter, where the jet is launched; a brighter head
+    // while it is still running out across the window, so it is seen to shoot out; knots more distinct, still carried
+    // out along it (uJetKnot); and a flicker that runs out along it too
+    L *= 1.0 + 1.1 * exp(-(az - 1.5) / 6.0);
+    L += 0.7 * exp(-pow((az - uJetLen + 5.0) / 3.5, 2.0)) * (1.0 - smoothstep(120.0, 260.0, uJetLen)) * smoothstep(1.5, 5.0, az);
+    float knots = 0.2 + 1.7 * pow(vnoise(vec3(az * 0.16 - uJetKnot, side * 7.0, 0.5)), 2.4) * (0.4 + 0.9 * vnoise(vec3(az * 0.05 - uJetKnot * 0.3, side * 3.0, 2.0)));
+    knots *= 0.8 + 0.4 * vnoise(vec3(uEvT * 1.6 - az * 0.05, side * 5.0, 9.0));
     // beaming, tempered: the side moving towards the viewer is brighter (ratio from the Doppler factors, JS)
     float boost = side > 0.0 ? uJetBoostP : uJetBoostN;
     float core = exp(-rho2 / (w * w * 0.12));
-    vec3 tint = mix(vec3(0.55, 0.72, 1.0), vec3(1.0), core * 0.7);
+    vec3 tint = mix(vec3(0.45, 0.66, 1.0), vec3(1.0), core * 0.75);   // the sheath a deeper blue (0.55, 0.72 until 16.12.)
     return tint * dens * L * knots * boost * uJetPow;
   }
 
@@ -326,8 +356,11 @@ const PATCHES = [
   ['    return c * (0.6 + 0.55 * n1 + 0.25 * n2);', '    return c * (0.6 + 0.55 * n1 + (0.25 + 0.45 * turb) * n2);'],
   // the flare: the disc heats (towards the hot colour) and brightens; fresh debris lands as sheared spirals
   ['    col *= uBrightness * beam * fl;', `    float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    // hotter: green and blue rise towards red (orange -> yellow-white), never through pink
-    col *= mix(vec3(1.0), vec3(1.0, 1.8, 3.2), uHeat * 0.75) / (1.0 + 0.6 * uHeat);
+    // the flare turns the disc deep crimson (the user, 16.12.; until then it heated towards white and read as pale
+    // peach): green and blue fall, red rises, so it stays red at its brightest. Hotter near the hole, a red-orange
+    // (FLARE_LOOK.tintIn), cooler outwards, a deeper and dimmer red (tint, out): evenly red, it looked flat (the user)
+    float xF = smoothstep(R_IN * 1.1, R_OUT * 0.7, r);
+    col *= mix(vec3(1.0), mix(uFlareTintIn, uFlareTint, xF) * mix(1.0, uFlareOut, xF), uHeat);
     col *= 1.0 + uFlare;
     float om = uSpinW * w, I = 0.0;
     for (int i = 0; i < 8; i++) {
@@ -348,7 +381,11 @@ const PATCHES = [
     float lumB = lum0 * uBrightness * beam * fl, lumF = dot(col, vec3(0.2126, 0.7152, 0.0722));
     // the ceiling rises outwards: low by the inner edge (the ring whose bloom fills the shadow), the outer disc freer
     float room = uFlareRoom * pow(r / R_IN, uFlareRoomK);
-    if (lumF > lumB && lumF > 1e-5) col *= (lumB + room * (1.0 - exp(-(lumF - lumB) / room))) / lumF;`],
+    if (lumF > lumB && lumF > 1e-5) col *= (lumB + room * (1.0 - exp(-(lumF - lumB) / room))) / lumF;
+    // and its brightest channel held below where the room's tone mapping (Neutral) turns a colour towards white: a
+    // red that bright came out pink (16.12.); softly, towards uFlareMax, only as far as the flare is red
+    float mF = max(col.r, max(col.g, col.b));
+    if (mF > 0.5 * uFlareMax) col *= mix(1.0, (0.5 * uFlareMax + 0.5 * uFlareMax * (1.0 - exp(-(mF - 0.5 * uFlareMax) / (0.5 * uFlareMax)))) / mF, uHeat);`],
   ['  vec3 blackHole(vec3 w, out bool captured) {', FUNCTIONS + '  vec3 blackHole(vec3 w, out bool captured) {'],
   // the weak-field branch: event objects along the production's ray, in two straight pieces
   [`    float b = uDist * sinT;
@@ -462,7 +499,7 @@ export function eventUniforms() {
     uStarLit: { value: new THREE.Vector3() }, uImpPos: { value: new THREE.Vector3() }, uImpAge: { value: -1 },
     uImpFlash: { value: new THREE.Vector3() }, uImpRing: { value: new THREE.Vector3() }, uImpHot: { value: new THREE.Vector3() }, uImpRingK: { value: 0 },
     uFlare: { value: 0 }, uHeat: { value: 0 }, uTurb: { value: 0 }, uSpinW: { value: 0 }, uCapK: { value: 0.4 }, uFlareRoom: { value: 1e4 }, uFlareRoomK: { value: 0 }, uFlareHalo: { value: new THREE.Vector3() },
-    uHotCol: { value: new THREE.Vector3(1, 1, 1) },
+    uHotCol: { value: new THREE.Vector3(1, 1, 1) }, uFlareTint: { value: new THREE.Vector3(1, 1, 1) }, uFlareTintIn: { value: new THREE.Vector3(1, 1, 1) }, uFlareMax: { value: 1.6 }, uFlareOut: { value: 1 },
     uBlobA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
     uBlobB: { value: Array.from({ length: 8 }, () => new THREE.Vector4(1, 0.3, 0, 0)) },
     uJetOn: { value: 0 }, uJetAxis: { value: new THREE.Vector3(0, 1, 0) }, uJetLenP: { value: 0 }, uJetLenN: { value: 0 }, uJetW: { value: 1 },

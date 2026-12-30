@@ -4,7 +4,7 @@
 // SkyEventEngine.GeneratorVersion with it.
 // Units: Schwarzschild radius Rs = 1, c = 1, so GM = 0.5. Physical time t in Rs/c; event time tau in seconds.
 // (tde-spaghetti.js imports this module too: neither uses the other's exports while loading, so the cycle is safe.)
-import { SPAG, capturePath, landing } from './tde-spaghetti.js';
+import { SPIRAL, spiralPath, landing } from './tde-spaghetti.js';
 
 export const MU = 0.5;
 const RSUN_CM = 6.957e10, RS_PER_MSUN_CM = 2.953e5;
@@ -167,9 +167,9 @@ export function generate(seed, view, opts = {}) {
   let lo = rStart0, hi = rStart0 * 6;
   for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (k * parabolaTime(rp, mid) < tauP) lo = mid; else hi = mid; }
   const rStart = lo;
-  // the star's path (tde-spaghetti.js, generator 5): its own orbit, caught and spiralling in over `turn` degrees
-  const turn = lerp(SPAG.turn[0], SPAG.turn[1], r());
-  const path = capturePath(rp, k, tauP, turn);
+  // the star's path (tde-spaghetti.js, generator 7): its own orbit in, then caught at periapsis and spiralling in over
+  // a random 0 to 5 orbits (fewer for a slow, far pass)
+  const path = spiralPath(rp, k, tauP, lerp(SPIRAL.orbits[0], SPIRAL.orbits[1], r()));
   // first fallback: later for big, loosely bound stars (t_min ~ M^1/2 R^3/2 / m), mapped into 45 - 100 s
   const tminRel = Math.pow(star.R, 1.5) / star.m;
   const fallbackDelay = clamp(62 * Math.pow(tminRel, 0.12) * lerp(0.9, 1.1, r()), 45, 100);
@@ -205,7 +205,10 @@ export function generate(seed, view, opts = {}) {
     if (pick && pick.s >= Math.min(0.55, best.s)) best = pick;
   }
 
-  // ---- debris particles: frozen-in energies across the star, released at periapsis
+  // ---- debris particles: frozen-in energies across the star, released when it detonates (generator 7: at periapsis
+  // until then; with up to five orbits before the impact, the flare would have begun before it; the star goes in whole
+  // at the impact anyway, D89)
+  const tRel = landing(path, best, tauP).t;
   const N = opts.particles || 12000;
   const vp = Math.sqrt(2 * MU / rp);
   const particles = new Float32Array(N * 8);   // x, eps, offPerp, vPerp, seedA, seedB, alive-from, reserved
@@ -231,7 +234,7 @@ export function generate(seed, view, opts = {}) {
     const eps = particles[i * 8 + 1];
     if (eps >= 0) continue;
     const a = -MU / (2 * eps), P = 2 * Math.PI * Math.sqrt(a * a * a / MU) * k;
-    const b = Math.floor(tauP + P);
+    const b = Math.floor(tRel + P);
     if (b < bins) mdot[b] += 1;
   }
   smooth(mdot, 6);
@@ -270,8 +273,8 @@ export function generate(seed, view, opts = {}) {
 
   return {
     seed, massMode, M, spin, star: { ...star, colour, surface, glow, wind, realRadius, drawnRadius },
-    rt, beta, rp, stripped, partial, k, tauP, rStart, dE, aMin, fallbackDelay,
-    orbit: { n: best.n, e1: best.e1, e2: best.e2, score: best.s, from: entrySide(best, path, view) }, turn, path,
+    rt, beta, rp, stripped, partial, k, tauP, tRel, rStart, dE, aMin, fallbackDelay,
+    orbit: { n: best.n, e1: best.e1, e2: best.e2, score: best.s, from: entrySide(best, path, view) }, orbits: path.orbits, path,
     particles, N, mdot, flarePeak, flareHeat, flarePeakAt: peakAt, afterglow,
     end: peakAt + afterglow, jetChance, jet, inj, tries, blastMode: opts.blast || null,
     interference: { rate: lerp(0.05, 0.12, r()), seed: Math.floor(r() * 1e9) },
@@ -307,6 +310,16 @@ export function entrySide(o, path, view) {
 
 /** The star's last seconds before it detonates, by time (scoreOrbit): how long, a point every how many s, its weight. */
 export const LATE = { secs: 40, every: 2, w: 1.5 };
+/**
+ * The way in, seen moving away from the hole on screen (scoreOrbit, generator 7): sampled every `every` s up to
+ * periapsis where the window shows it (or nearly), the seconds its distance from the hole's image grows count against
+ * the view, from `from` s to the full `w` at `to` s. (Until then, in 139 of 300 events the star came in from nearly
+ * behind or in front of the hole, its image moving outwards for 20 s or more, then turned back: the user, 16.12., "not
+ * moving toward the black hole in every stage".) Measured over 300 events against keeping the last 40 s in the window
+ * (LATE): stronger, the window lost more (w 0.6 from 3 s: 17 out of it for 10 s or more, against 9 without AWAY and 106
+ * moving away 20 s or more); this: none moving away 20 s or more, 13 out of the window.
+ */
+export const AWAY = { every: 2, from: 6, to: 30, w: 0.3 };
 
 function scoreOrbit(o, path, tauP, view) {
   let inside = 0, total = 0, holo = 0;
@@ -339,6 +352,18 @@ function scoreOrbit(o, path, tauP, view) {
     } else if (!a.inWindow) prev = null;
     prevA = a;
   }
+  // the way in moving away from the hole on screen (AWAY)
+  const hole = view.angles([0, 0, 0]);
+  let away = 0, prevD = null;
+  for (let i = 0, next = T[0]; i < T.length && TH[i] < 0; i++) {
+    if (T[i] < next) continue;
+    next = T[i] + AWAY.every;
+    const a = view.angles(v3.add(v3.mul(o.e1, X[i]), v3.mul(o.e2, Y[i])));
+    if (!a.inWindow && a.outBy > 6) { prevD = null; continue; }
+    const d = Math.hypot(a.yaw - hole.yaw, a.pitch - hole.pitch);
+    if (prevD !== null && d > prevD + 0.002) away += AWAY.every;   // (0.02 missed a slow drift from far off)
+    prevD = d;
+  }
   let nearCam = 1e9;
   for (const [x, y, wt, late] of pts) {
     const P = v3.add(v3.mul(o.e1, x), v3.mul(o.e2, y));
@@ -352,7 +377,7 @@ function scoreOrbit(o, path, tauP, view) {
   const toCam = v3.norm(view.cam);
   const edge = Math.abs(v3.dot(o.n, toCam));
   return inside / total - 0.8 * holo / total - (edge < 0.2 ? 0.3 * (0.2 - edge) / 0.2 : 0) - 0.3 * smoothstep(70, 130, hairpin)
-    - (nearCam < 32 ? (32 - nearCam) / 32 : 0);
+    - (nearCam < 32 ? (32 - nearCam) / 32 : 0) - AWAY.w * smoothstep(AWAY.from, AWAY.to, away);
 }
 
 function chooseJetAxis(mode, r, view) {
@@ -397,8 +422,10 @@ function discInjection(o, rp) {
 // 2: the lead-in (LEAD) before the star, so the host's clock means something else; 3: orbits chosen by how the
 // choreography shows (Phase 7), so a seed gives another orbit; 4: the approach APPROACH_EXTRA seconds longer; 5: one
 // integrated path, caught and spiralling in (tde-spaghetti.js), so every seed's path is new; 6: the star's last 40 s
-// scored by time and kept in the window (scoreOrbit, LATE), so a seed may get another orientation
-export const GENERATOR_VERSION = 6;
+// scored by time and kept in the window (scoreOrbit, LATE), so a seed may get another orientation; 7: caught at
+// periapsis and spiralling in over 0 to 5 orbits (tde-spaghetti.js), the debris released at the impact, and views
+// where the star moves away from the hole on its way in avoided (AWAY)
+export const GENERATOR_VERSION = 7;
 
 /** Seconds added to the star's approach in generator 4 (the user, 14.12.: smaller for longer, the fall speeding up) */
 export const APPROACH_EXTRA = 60;
@@ -465,7 +492,7 @@ export function stageAt(p, tau) {
   if (tau < 0) return 'lead';
   if (tau < 45) return 'A';
   if (tau < p.tauP - 15) return 'B';
-  if (tau < p.tauP + p.fallbackDelay) return 'C';
+  if (tau < p.tRel + p.fallbackDelay) return 'C';
   if (tau >= afterglowFrom(p)) return 'F';
   return j && tau >= j.start ? 'E' : 'D';
 }

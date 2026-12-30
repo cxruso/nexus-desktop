@@ -1,6 +1,6 @@
 // Event time -> shader state (D85/D87, from the Phase 2 prototype). Everything is a function of event time tau and the generated parameters:
 // no state carries over between frames, so any moment can be shown directly.
-import { smoothstep, v3, blackbody } from './tde-generator.js';
+import { smoothstep, v3 } from './tde-generator.js';
 import { choreograph, headPos } from './tde-spaghetti.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -37,7 +37,12 @@ export const STAR = { body: 0.13, glow: 0.05, bodyMax: 0.9, lit: 0.6 };   // bod
 // gain: how much brighter the disc gets at the flare's peak (2.4 until 14.12.)
 // room: the ceiling at the inner edge, rising as (r / R_IN)^roomK outwards
 // lift: the response raised to this power (below 1: the build-up and the long tail brighter, the peak unchanged)
-export const FLARE_LOOK = { gain: 4.5, room: 0.45, roomK: 1.8, halo: 0.4, lift: 0.7 };   // 14.12.: the user wanted the disc brighter all event
+// tint: the outer disc's colour times this at full redness (red reached at resp / red), tintIn: the inner disc's, out: the
+// outer disc's brightness against the inner's (16.12., the user: the outer plasma cooler); hot: the fresh debris' colour;
+// haloCol: the glow round the hole and the room's wash (16.12., the user: deep crimson, saturated, not pale)
+export const FLARE_LOOK = { gain: 4.5, room: 0.45, roomK: 1.8, halo: 0.8, lift: 0.7,   // 14.12.: the user wanted the disc brighter all event
+  // max: the flaring disc's brightest channel is held softly below this (the tone mapping whitens anything above)
+  tint: [1, 0.03, 0.07], tintIn: [1, 0.4, 0.03], out: 0.45, red: 0.75, max: 1.2, hot: [1, 0.14, 0.1], haloCol: [1, 0.1, 0.06] };
 
 export const BLAST = { gain: 90, radius: 3, attack: 0.03, hold: 0.1, settle: 0.15, ignite: 1.2, white: [1, 0.97, 0.9], cap: 0.92,
   // its colour over time: blue-white at its peak, white, then warm as it settles
@@ -60,6 +65,11 @@ export const BLAST = { gain: 90, radius: 3, attack: 0.03, hold: 0.1, settle: 0.1
 /** The star's distance from the hole (Rs) over which its corona's wide part fades out as it nears (the user, 14.12.:
  * by the hole it looked out of place; tde-shader.js starGlow). */
 export const CORONA_NEAR = [6, 14];
+/** The jets' look (16.12., the user: "in between": more life, modestly brighter, near believable; and extending a
+ * little faster, not instantly): power, a factor on the generated power; grow, on how fast the head advances; rise,
+ * the seconds over which they come up to strength (10 until then: they faded in more than they shot out). */
+export const JET_LOOK = { power: 1.3, grow: 1.6, rise: 4 };
+
 /** A jet's side towards the ship is capped only if its axis passes within this many Rs of the ship (apply). */
 export const JET_NEAR = 25;
 export const LEFTOVER = { glow: 0.0035, hot: 0.35, lead: 0.08, leadMin: 30, leadMax: 120, k: 0.5, max: 2, grow: 0.5, growTime: 40, fadeRing: 0.8, col: [1, 0.5, 0.24], lum: 0.6, speed: 1.5 };
@@ -124,7 +134,7 @@ export function prepare(p) {
   p.resp = resp;
   // injection blobs: while debris returns, a new blob every few seconds at alternating crossing points
   const blobs = [];
-  let tau = p.tauP + p.fallbackDelay - 4, gap = 7, i = 0;
+  let tau = p.tRel + p.fallbackDelay - 4, gap = 7, i = 0;
   while (blobs.length < 8 && tau < p.end) {
     const at = p.inj[i % p.inj.length];
     const amp = 1.6 * p.flarePeak * (p.mdot[Math.floor(tau)] || 0) * at.weight;
@@ -132,8 +142,7 @@ export function prepare(p) {
     tau += gap; gap *= 1.35; i++;
   }
   p.blobs = blobs;
-  const bb = blackbody(9000 + 14000 * p.flareHeat), warmWhite = [1, 0.95, 0.88];
-  p.hot = warmWhite.map((w, i) => w + (bb[i] - w) * 0.35 * p.flareHeat);   // white-hot, bluish only when hottest
+  p.hot = FLARE_LOOK.hot;   // crimson (16.12.; was white-hot, bluish when hottest)
   p.spag = choreograph(p);   // the disruption's choreography (Phase 7)
   {
     // the disc answers the blast at once (the user, 14.12.: its early progression was too slow; the debris' own
@@ -261,11 +270,12 @@ export function apply(u, p, tau, pixelAngle, presence = 1) {
   // ---- disc response
   const resp = at(p.resp, tau) * presence;
   u.uFlare.value = FLARE_LOOK.gain * p.flarePeak * resp;
-  u.uHeat.value = p.flareHeat * resp;
+  u.uHeat.value = Math.min(1, resp / FLARE_LOOK.red);
+  u.uFlareTint.value.fromArray(FLARE_LOOK.tint); u.uFlareTintIn.value.fromArray(FLARE_LOOK.tintIn); u.uFlareOut.value = FLARE_LOOK.out; u.uFlareMax.value = FLARE_LOOK.max;
   u.uTurb.value = 1.1 * resp;
   u.uHotCol.value.fromArray(p.hot);
   u.uFlareRoom.value = FLARE_LOOK.room; u.uFlareRoomK.value = FLARE_LOOK.roomK;
-  u.uFlareHalo.value.fromArray(mixv(p.hot, [1, 0.72, 0.28], 0.8)).multiplyScalar(FLARE_LOOK.halo * resp * p.flarePeak);
+  u.uFlareHalo.value.fromArray(FLARE_LOOK.haloCol).multiplyScalar(FLARE_LOOK.halo * resp * p.flarePeak);
   u.uCapK.value = 0.4 / (1 + 1.6 * resp * p.flarePeak) * (1 - bl.cap * blast);
   for (let i = 0; i < 8; i++) {
     const b = p.blobs[i];
@@ -279,7 +289,7 @@ export function apply(u, p, tau, pixelAngle, presence = 1) {
     const age = tau - j.start;
     u.uJetOn.value = 1;
     u.uJetAxis.value.fromArray(j.axis);
-    const len = Math.min(600, 6 + age * j.speed * (1 + age / 60));
+    const len = Math.min(600, 6 + age * j.speed * JET_LOOK.grow * (1 + age / 60));
     // the side pointing towards the ship stops well short of it if it would pass close beside the ship (it would fill
     // the window with a wide, close sheath); the cap is 55 % of the distance to the ship along the axis. Only for an
     // axis passing within JET_NEAR of the ship (facing jets): a tilted jet passes 34 Rs or more away, and capped by how
@@ -289,7 +299,7 @@ export function apply(u, p, tau, pixelAngle, presence = 1) {
     u.uJetLenP.value = Math.min(len, cap(1)); u.uJetLenN.value = Math.min(len, cap(-1));
     u.uJetW.value = j.width; u.uJetOpen.value = j.open; u.uJetGamma.value = j.gamma;
     const decay = Math.pow(clamp(resp / Math.max(0.05, at(p.resp, j.start)), 0, 1.2), 0.8);
-    u.uJetPow.value = j.power * smoothstep(0, 10, age) * decay * (1 - smoothstep(j.life * 0.6, j.life, age)) * presence;
+    u.uJetPow.value = j.power * JET_LOOK.power * smoothstep(0, JET_LOOK.rise, age) * decay * (1 - smoothstep(j.life * 0.6, j.life, age)) * presence;
     u.uJetKnot.value = tau * j.speed * 0.16;
     // Doppler factors of the two sides as seen from the ship; real beaming (delta^2.5) would hide a sideways jet,
     // so the ratio is kept at a gentler power and the brighter side is held at full strength
