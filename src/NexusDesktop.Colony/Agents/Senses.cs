@@ -72,6 +72,10 @@ public struct Senses
     public FoodSense Thirsty;
     /// <summary>Soil next to it that it would dig, only felt by an ant that is out to dig: a cell; X 0 when there is none.</summary>
     public (int X, int Y) DigSpot;
+    /// <summary>A resting nestmate next to it that is dusty, and one that has eaten far less than itself.</summary>
+    public FoodSense Dusty, Hungrier;
+    /// <summary>Brood close by that nobody has looked after lately.</summary>
+    public FoodSense Neglected;
     /// <summary>A dead nestmate in the nest; its id is the ant's.</summary>
     public FoodSense Dead;
     /// <summary>Outside: others that were laid down here.</summary>
@@ -116,6 +120,8 @@ public struct Senses
         if (around == null) return s;
         if (a.Behaviour == Behaviour.Dig && a.Carries == Load.None && s.Underground && s.SoilNear) s.DigSpot = FeelForSoil(a, e, s, around);
         NoticeDeadAndBrood(ref s, a, e, around, reach);
+        if (s.Underground && a.Carries == Load.None && a.Caste != Caste.Queen && a.Behaviour is Behaviour.Rest or Behaviour.Groom or Behaviour.ShareFood or Behaviour.CheckBrood)
+            NoticeNeighbours(ref s, a, e, around, near[..(s.AntsNear + 1)], reach);
         if (around.Thirsty.Count > 0 && s.AntsNear > 0)
         {
             int dry = 0;
@@ -191,6 +197,26 @@ public struct Senses
         s.Larva = Way(a, e, s.Larva, reach);
         s.Queen = Way(a, e, s.Queen, reach);
         return s;
+    }
+
+    static void NoticeNeighbours(ref Senses s, in Ant a, Enclosure e, Surroundings around, ReadOnlySpan<int> near, ulong reach)
+    {
+        foreach (int i in near)
+        {
+            if (i >= around.Ants.Count) continue;
+            var other = around.Ants[i];
+            if (other.Id == a.Id || !other.Rests) continue;
+            float far = MathF.Sqrt((other.X - a.X) * (other.X - a.X) + (other.Y - a.Y) * (other.Y - a.Y));
+            // it sticks to the one it is at; they are so close that there is no way to look for
+            bool mine = a.Fetches == other.Id;
+            if (a.Behaviour is Behaviour.Rest or Behaviour.Groom && other.Dust > (mine ? 0.02f : 0.12f) && (s.Dusty.Id == 0 || mine || far < s.Dusty.Distance) && (s.Dusty.Id == 0 || s.Dusty.Id != a.Fetches))
+                s.Dusty = new(other.Id, other.X, other.Y, far) { NextX = other.X, NextY = other.Y };
+            if (a.Behaviour is Behaviour.Rest or Behaviour.ShareFood && a.Energy - other.Energy > Life.SharesFrom && (s.Hungrier.Id == 0 || far < s.Hungrier.Distance))
+                s.Hungrier = new(other.Id, other.X, other.Y, far) { NextX = other.X, NextY = other.Y };
+        }
+        if (a.Behaviour is not (Behaviour.Rest or Behaviour.CheckBrood)) return;
+        foreach (var b in around.Neglected) Nearest(ref s.Neglected, a, e, around, b.Id, b.Id, b.Enclosure, b.X, b.Y);
+        s.Neglected = Way(a, e, s.Neglected, reach);
     }
 
     static void NoticeDeadAndBrood(ref Senses s, in Ant a, Enclosure e, Surroundings around, ulong reach)

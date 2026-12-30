@@ -31,6 +31,14 @@ public enum Behaviour : byte
     ClearDead = 10,
     /// <summary>Takes an egg, larva or pupa to where it is better off.</summary>
     MoveBrood = 11,
+    /// <summary>Cleans itself, or a nestmate next to it.</summary>
+    Groom = 12,
+    /// <summary>Passes on some of what it has eaten.</summary>
+    ShareFood = 13,
+    /// <summary>Licks and turns brood where it lies.</summary>
+    CheckBrood = 14,
+    /// <summary>Stands by the way into the nest.</summary>
+    Guard = 15,
 }
 
 /// <summary>What an ant holds in its jaws. The numbers are in saved colonies: only ever add at the end.</summary>
@@ -105,6 +113,10 @@ public struct Ant
     public long NoDigUntil;
     /// <summary>The brood it goes for or carries, or minus the dead ant's id; 0 for none.</summary>
     public long Fetches;
+    /// <summary>It has searched for food in vain; until then it leaves that to others.</summary>
+    public long TiredUntil;
+    /// <summary>0 (clean) to 1: from walking about outside, digging and the dead. Dusty, it is slower.</summary>
+    public float Dust;
     /// <summary>When it has loosened the grain it is at; 0 when it isn't at one.</summary>
     public long DigDone;
     public Rng Rng;

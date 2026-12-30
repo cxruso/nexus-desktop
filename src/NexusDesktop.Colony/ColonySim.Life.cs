@@ -52,6 +52,7 @@ public sealed partial class ColonySim
         {
             if (b.CarriedBy != 0) { _around.Held[b.CarriedBy] = b.Stage; continue; }
             _around.Lying.Add((b.Enclosure, b.X, b.Y));
+            if (b.Care < Life.WantsCareBelow) _around.Neglected.Add((b.Id, b.Enclosure, b.X, b.Y));
             if (b.Stage == Stage.Pupa) _around.Pupae.Add((b.Enclosure, b.X, b.Y));
             if (IsMisplaced(b)) _around.Misplaced.Add((b.Id, b.Enclosure, b.X, b.Y));
             if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
@@ -62,6 +63,7 @@ public sealed partial class ColonySim
         foreach (ref readonly var a in Ants)
         {
             if (a.Fetches != 0) _around.Fetched.Add(a.Fetches);
+            _around.Ants.Add((a.Id, a.X, a.Y, a.Dust, a.Energy, a.Behaviour == Behaviour.Rest && a.Speed < 1));
             bool dry = a.Water < Life.TakesWaterBelow;
             if (dry) _around.Thirsty.Add((a.Id, a.Enclosure, a.X, a.Y, a.Caste == Caste.Queen));
             _around.Dry.Add((byte)(!dry ? 0 : a.Caste == Caste.Queen ? 100 : 1));
@@ -140,6 +142,7 @@ public sealed partial class ColonySim
             if (i < 0 || _corpses[i].CarriedBy != 0 || !Near(a, _corpses[i].Enclosure, _corpses[i].X, _corpses[i].Y)) { a.Fetches = 0; return; }
             _corpses[i] = _corpses[i] with { CarriedBy = a.Id };
             a.Carries = Load.Corpse;
+            a.Dust = Math.Min(1, a.Dust + Life.DustOfTheDead);
         }
         else
             foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
@@ -233,6 +236,33 @@ public sealed partial class ColonySim
                 if (given && --a.Sips == 0) a.Carries = Load.None;
                 return true;
 
+            case AntAct.CleanSelf:
+                a.Dust = Math.Max(Math.Min(a.Dust, Life.OutOfReach), a.Dust - Life.CleansSelf);
+                return true;
+
+            case AntAct.CleanOther or AntAct.PassFood:
+                int nestmate = FindAnt(a.Fetches);
+                if (nestmate < 0 || a.Fetches == a.Id || !Near(a, _ants[nestmate].Enclosure, _ants[nestmate].X, _ants[nestmate].Y)) return true;
+                ref var friend = ref CollectionsMarshal.AsSpan(_ants)[nestmate];
+                if (act == AntAct.CleanOther) friend.Dust = Math.Max(0, friend.Dust - Life.CleansOther);
+                else if (a.Energy - friend.Energy > Life.SharesFrom)
+                {
+                    float part = Math.Min(Life.FoodPassedOn, 1 - friend.Energy);
+                    a.Energy -= part; friend.Energy += part;
+                    a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick; a.Fetches = 0;
+                }
+                return true;
+
+            case AntAct.Care:
+                foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
+                    if (b.Id == a.Fetches && Near(a, b.Enclosure, b.X, b.Y))
+                    {
+                        // up to four seconds, then it is done
+                        b.Care += Life.WantsCareBelow / 20;
+                        if (b.Care >= Life.WantsCareBelow) b.Care = 1;
+                    }
+                return true;
+
             case AntAct.PickUp:
                 PickUp(ref a);
                 return true;
@@ -286,7 +316,7 @@ public sealed partial class ColonySim
             if (b.Stage == Stage.Larva && b.Enclosure == a.Enclosure && MathF.Abs(b.X - a.X) < Senses.NestReach && MathF.Abs(b.Y - a.Y) < Senses.NestReach)
             { larvae++; if (b.Fed < 0.3f) hungry++; }
         float ease = larvae == 0 ? 1 : Math.Max(0, 1 - 3 * hungry / (float)larvae);
-        a.EggReady += hours * Life.EggsPerHour * a.Protein * ease * Life.Warmth(e.Read(FieldId.Temperature, a.X, a.Y));
+        a.EggReady += hours * Life.EggsPerHour * a.Protein * Math.Min(1, 1.5 * a.Energy) * ease * Life.Warmth(e.Read(FieldId.Temperature, a.X, a.Y));
         if (a.EggReady < 1) return;
         a.EggReady = 0;
         a.Protein -= Life.EggProtein;
@@ -300,6 +330,8 @@ public sealed partial class ColonySim
     /// <summary>Once a second: brood grows, the dead crumble, the terrarium gives.</summary>
     void StepLife()
     {
+        // by the clock, whatever the pace
+        foreach (ref var b in CollectionsMarshal.AsSpan(_brood)) b.Care = Math.Max(0, b.Care - 1 / Life.CaredForSeconds);
         if (Pace <= 0) return;
         double hours = Pace / 3600.0;
         for (int i = 0; i < _brood.Count; i++)
@@ -314,7 +346,7 @@ public sealed partial class ColonySim
             if (b.Suffers > Life.StarvesAfter) { _brood.RemoveAt(i--); _tally.BroodLost++; continue; }
             if (b.Stage == Stage.Larva) b.Water = (float)Math.Max(0, b.Water - hours / Life.LarvaDryHours);
             if (bad || (b.Stage == Stage.Larva && b.Water <= 0)) continue;
-            b.Grown += hours * warmth / (b.Stage == Stage.Egg ? Life.EggHours : b.Stage == Stage.Larva ? Life.LarvaHours : Life.PupaHours);
+            b.Grown += hours * warmth * (1 - Life.NeglectSlows * (1 - Math.Min(1, 2 * b.Care))) / (b.Stage == Stage.Egg ? Life.EggHours : b.Stage == Stage.Larva ? Life.LarvaHours : Life.PupaHours);
             if (b.Grown < 1) continue;
             if (b.Stage == Stage.Pupa)
             {
@@ -336,19 +368,23 @@ public sealed partial class ColonySim
             c.Hours += hours;
             if (c.Hours > Life.CorpseHours) { _corpses.RemoveAt(i--); continue; }
             _corpses[i] = c;
-            e.TopUp(FieldId.Waste, c.X, c.Y, 5);
+            if (c.Hours > Life.SmellsAfterHours) e.TopUp(FieldId.Waste, c.X, c.Y, 5);
         }
 
         foreach (var (id, nature) in _nature)
         {
             var e = FindEnclosure(id)!;
-            int lying = 0;
-            foreach (var f in _food) if (!f.Stored && f.Enclosure == id) lying += f.Loads;
-            if (lying >= 40) continue;                                    // enough about: it would only pile up
-            if (_world.NextFloat() < nature.Nectar * hours / 4.5) Give(e, FoodKind.Sugar, 3 + (int)(_world.NextFloat() * 4));
-            if (_world.NextFloat() < nature.Insects * hours / 4) Give(e, FoodKind.Protein, 3 + (int)(_world.NextFloat() * 3));
+            int sugar = 0, protein = 0;
+            foreach (var f in _food)
+                if (f.Stored || f.Enclosure != id) continue; else if (f.Kind == FoodKind.Sugar) sugar += f.Loads; else protein += f.Loads;
+            // each only while there is not enough of it about: it would pile up
+            if (_world.NextFloat() < nature.Nectar * hours / 4.5 && sugar < EnoughLying) Give(e, FoodKind.Sugar, 3 + (int)(_world.NextFloat() * 4));
+            if (_world.NextFloat() < nature.Insects * hours / 4 && protein < EnoughLying) Give(e, FoodKind.Protein, 3 + (int)(_world.NextFloat() * 3));
         }
     }
+
+    /// <summary>With so many loads of a kind lying about, nature gives no more of it.</summary>
+    const int EnoughLying = 25;
 
     /// <summary>Nectar on some leaf, or an insect somewhere on the ground, but not down the nest.</summary>
     void Give(Enclosure e, FoodKind kind, int loads)
@@ -419,6 +455,9 @@ public sealed class Surroundings
     /// <summary>Twice if she needs both.</summary>
     public readonly List<(long Id, int Enclosure, float X, float Y, FoodKind Needs)> HungryQueens = new();
 
+    /// <summary>In the order of the ants.</summary>
+    public readonly List<(long Id, float X, float Y, float Dust, float Energy, bool Rests)> Ants = new();
+    public readonly List<(long Id, int Enclosure, float X, float Y)> Neglected = new();
     public readonly List<(long Id, int Enclosure, float X, float Y, bool InNest)> Dead = new();
     /// <summary>Brood that somebody should take elsewhere.</summary>
     public readonly List<(long Id, int Enclosure, float X, float Y)> Misplaced = new();
@@ -439,6 +478,7 @@ public sealed class Surroundings
 
     public void Clear()
     {
+        Ants.Clear(); Neglected.Clear();
         Dead.Clear(); Misplaced.Clear(); Pupae.Clear(); Fetched.Clear(); Held.Clear();
         Lying.Clear(); Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear();
     }

@@ -18,6 +18,7 @@ public enum Reason : byte
     LooksForWater, FollowsWaterTrail, GoesToWater, BringsWater, SharesWater, LooksForThirsty,
     GoesToDig, LooksForSoil, Digs, CarriesSoil,
     GoesToDead, CarriesDead, GoesToBrood, CarriesBroodHome, CarriesPupa,
+    CleansItself, CleansNestmate, PassesOnFood, CaresForBrood, StandsGuard,
     Patrols, QueenStays, QueenShifts,
 }
 
@@ -80,6 +81,11 @@ public readonly record struct Thought(Reason Reason, Cue Cue = Cue.None, float A
             Reason.GoesToBrood => ("Goes to move some brood", $"It lies {N(A)} cells away, in the wrong place."),
             Reason.CarriesBroodHome => (A < 0.5f ? "Carries an egg to the queen" : A < 1.5f ? "Carries a larva to the queen" : "Carries a pupa back", $"{(A > 1.5f ? "It found no quiet chamber for it." : "It is fed and looked after there.")} {by}".Trim()),
             Reason.CarriesPupa => ("Carries a pupa to a quiet chamber", "A pupa needs no food, only peace: away from the crowd around the queen, and in the dark."),
+            Reason.CleansItself => ("Cleans itself", $"It is {Percent(A)} dusty, and dust makes it slow. It can't reach its own back."),
+            Reason.CleansNestmate => ("Cleans a nestmate", "The other one is dusty where it can't reach itself."),
+            Reason.PassesOnFood => ("Passes on food", $"It is well fed, at {Percent(A)}, and the one next to it has far less."),
+            Reason.CaresForBrood => ("Licks and turns some brood", "Nobody has looked after it for a while. It grows better when somebody does."),
+            Reason.StandsGuard => ("Stands guard", A > 0 ? "It stands where the nest opens, for a few minutes." : "It goes up to where the nest opens."),
             Reason.Eats => (B > 0 ? "Eats from the stores" : "Eats what it has found", $"It is hungry: at {Percent(A)} of its strength when it decided to."),
             Reason.GoesHomeToEat => ("Goes home to eat", $"It is hungry, at {Percent(A)} of its strength. {by}".Trim()),
             Reason.FetchesBite => ("Fetches a bite of " + (B > 0 ? "sugar" : "protein"), A > 0 ? "The queen is hungry." : "It smells a hungry larva."),

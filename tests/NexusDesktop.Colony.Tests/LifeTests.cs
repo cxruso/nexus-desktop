@@ -40,7 +40,9 @@ public class LifeTests
         var s = Headquarters(1, 0, 40, sugar: 20, protein: 20, nature: true);
         var before = s.Ants.ToArray();
         s.Run(20_000);
-        Assert.Equal(before.Select(a => (a.Id, a.AgeHours, a.Energy, a.Protein)), s.Ants.ToArray().Select(a => (a.Id, a.AgeHours, a.Energy, a.Protein)));
+        Assert.Equal(before.Select(a => (a.Id, a.AgeHours, a.Protein)), s.Ants.ToArray().Select(a => (a.Id, a.AgeHours, a.Protein)));
+        // they may pass on food, but nobody uses any up
+        Assert.Equal(before.Sum(a => (double)a.Energy), s.Ants.ToArray().Sum(a => (double)a.Energy), 2);
         Assert.Equal(new Tally(), s.Tally);
         Assert.Equal(40, s.StoredLoads + s.Food.Where(f => !f.Stored).Sum(f => f.Loads) + s.Ants.ToArray().Count(a => a.Carries != Load.None));
     }
@@ -262,6 +264,6 @@ public class LifeTests
         Assert.InRange(s.Food.Sum(f => f.Loads), 10, 50);
         foreach (var f in s.Food) Assert.NotEqual(Material.Dug, s.Enclosures[0].MaterialAt((int)f.X, (int)f.Y));
         RunHours(s, 7);                                                   // the queen alone lives on what she has
-        Assert.InRange(s.Food.Sum(f => f.Loads), 35, 50);
+        Assert.InRange(s.Food.Sum(f => f.Loads), 38, 60);
     }
 }

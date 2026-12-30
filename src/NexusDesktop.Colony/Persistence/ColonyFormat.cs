@@ -14,7 +14,7 @@ namespace NexusDesktop.Colony.Persistence;
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 9;
+    public const int Version = 10;
     const int Oldest = 6;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
@@ -80,7 +80,7 @@ public static class ColonyFormat
             w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
             w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
             w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil); w.Write(a.Scouts); w.Write(a.FoundMark);
-            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil); w.Write(a.NoDigUntil); w.Write(a.DigDone); w.Write(a.Fetches);
+            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil); w.Write(a.NoDigUntil); w.Write(a.DigDone); w.Write(a.Fetches); w.Write(a.Dust); w.Write(a.TiredUntil);
             Write(w, a.Rng);
         }
 
@@ -96,7 +96,7 @@ public static class ColonyFormat
         w.Write(sim.Brood.Length);
         foreach (ref readonly var b in sim.Brood)
         {
-            w.Write(b.Id); w.Write(b.Enclosure); w.Write(b.X); w.Write(b.Y); w.Write((byte)b.Stage); w.Write((byte)b.Caste); w.Write(b.Grown); w.Write(b.Fed); w.Write(b.Water); w.Write(b.Suffers); w.Write(b.CarriedBy);
+            w.Write(b.Id); w.Write(b.Enclosure); w.Write(b.X); w.Write(b.Y); w.Write((byte)b.Stage); w.Write((byte)b.Caste); w.Write(b.Grown); w.Write(b.Fed); w.Write(b.Water); w.Write(b.Suffers); w.Write(b.CarriedBy); w.Write(b.Care);
         }
         w.Write(sim.Corpses.Count);
         foreach (var c in sim.Corpses) { w.Write(c.AntId); w.Write(c.Enclosure); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Caste); w.Write(c.Hours); w.Write(c.CarriedBy); }
@@ -162,13 +162,14 @@ public static class ColonyFormat
             if (version >= 7) { a.Water = r.ReadSingle(); a.Sips = r.ReadByte(); a.NoWaterUntil = r.ReadInt64(); }
             if (version >= 8) { a.NoDigUntil = r.ReadInt64(); a.DigDone = r.ReadInt64(); }
             if (version >= 9) a.Fetches = r.ReadInt64();
+            if (version >= 10) { a.Dust = r.ReadSingle(); a.TiredUntil = r.ReadInt64(); }
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
                 && a.Eagerness is >= 0 and <= 1 && Enum.IsDefined(a.Carries) && a.HomeMark is >= 0 and <= 1e6f && a.FoodMark is >= 0 and <= 1e6f
                 && a.FoundMark is >= 0 and <= 1e6f && float.IsFinite(a.HomeX) && float.IsFinite(a.HomeY) && float.IsFinite(a.Best)
                 && a.AgeHours is >= 0 and <= 1e6 && a.LifeHours is > 0 and <= 1e6 && a.Energy is >= 0 and <= 1 && a.Health is > 0 and <= 1 && a.Protein is >= 0 and <= 1 && a.EggReady is >= 0 and <= 1e3
-                && a.Water is >= 0 and <= 1 && a.Sips <= Life.SipsPerDroplet && (a.Carries == Load.Water) == (a.Sips > 0)
+                && a.Water is >= 0 and <= 1 && a.Sips <= Life.SipsPerDroplet && (a.Carries == Load.Water) == (a.Sips > 0) && a.Dust is >= 0 and <= 1
                 && a.BornTick >= 0 && a.BornTick <= tick && a.BehaviourTick >= 0 && a.BehaviourTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
             last = a.Id;
         }
@@ -195,8 +196,8 @@ public static class ColonyFormat
         foreach (ref var b in brood.AsSpan())
         {
             b.Id = r.ReadInt64(); b.Enclosure = r.ReadInt32(); b.X = r.ReadSingle(); b.Y = r.ReadSingle(); b.Stage = (Stage)r.ReadByte(); b.Caste = (Caste)r.ReadByte();
-            b.Grown = r.ReadDouble(); b.Fed = r.ReadSingle(); b.Water = version >= 7 ? r.ReadSingle() : 1; b.Suffers = r.ReadDouble(); b.CarriedBy = version >= 9 ? r.ReadInt64() : 0;
-            Check(b.Id > last && b.Id < nextBrood && Enum.IsDefined(b.Stage) && Enum.IsDefined(b.Caste) && b.Grown is >= 0 and <= 1 && b.Fed is >= 0 and <= 1 && b.Water is >= 0 and <= 1 && b.Suffers is >= 0 and <= 1e6
+            b.Grown = r.ReadDouble(); b.Fed = r.ReadSingle(); b.Water = version >= 7 ? r.ReadSingle() : 1; b.Suffers = r.ReadDouble(); b.CarriedBy = version >= 9 ? r.ReadInt64() : 0; b.Care = version >= 10 ? r.ReadSingle() : 0;
+            Check(b.Care is >= 0 and <= 1 && b.Id > last && b.Id < nextBrood && Enum.IsDefined(b.Stage) && Enum.IsDefined(b.Caste) && b.Grown is >= 0 and <= 1 && b.Fed is >= 0 and <= 1 && b.Water is >= 0 and <= 1 && b.Suffers is >= 0 and <= 1e6
                 && Fits(b.Enclosure, b.X, b.Y), "impossible brood");
             last = b.Id;
         }

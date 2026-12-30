@@ -28,6 +28,8 @@ public static class Life
     public const double EggsPerHour = 36;
     /// <summary>A dead ant is gone after this.</summary>
     public const double CorpseHours = 3;
+    /// <summary>It begins to smell after this: time enough to take it out.</summary>
+    public const double SmellsAfterHours = 0.3;
     /// <summary>
     /// Brood stops growing where it smells of the dead more than this, and dies of it as of other hardship. One dead ant is
     /// enough for what lies within some six cells.
@@ -50,6 +52,21 @@ public static class Life
     public const float TakesWaterBelow = 0.5f;
     /// <summary>Below this an ant goes to the water itself: 0.2 to 0.35, each its own.</summary>
     public static float ThirstyBelow(in Ant a) => 0.2f + 0.15f * a.Eagerness;
+
+    // Everyday things go by the clock and not by the pace of life, so that there is always something going on.
+    /// <summary>How much slower the dustiest ant is.</summary>
+    public const float DustSlows = 0.25f;
+    /// <summary>What an ant gathers per second in the nest and outside, per grain it digs, and from a dead nestmate.</summary>
+    public const float DustInside = 0.001f, DustOutside = 0.002f, DustPerGrain = 0.1f, DustOfTheDead = 0.4f;
+    /// <summary>Per decision. By itself an ant doesn't get cleaner than <see cref="OutOfReach"/>: for its back it needs another.</summary>
+    public const float CleansSelf = 0.004f, CleansOther = 0.006f, OutOfReach = 0.15f;
+    /// <summary>What an ant passes on at once, and how much more it must have to do so.</summary>
+    public const float FoodPassedOn = 0.15f, SharesFrom = 0.25f;
+    /// <summary>
+    /// Seconds until nothing is left of being looked after, from which level (0..1) on brood wants it again, and how much slower
+    /// it grows when nobody does.
+    /// </summary>
+    public const float CaredForSeconds = 120, WantsCareBelow = 0.3f, NeglectSlows = 0.2f;
 
     public static double Lifespan(Caste c) => c switch { Caste.Queen => 1_500, Caste.Major => 38, Caste.Soldier => 34, _ => 30 };
 
@@ -75,6 +92,8 @@ public struct Brood
     public float Fed;
     /// <summary>0..1, larvae only.</summary>
     public float Water;
+    /// <summary>0..1: how lately somebody has licked and turned it.</summary>
+    public float Care;
     /// <summary>Hours it has gone hungry, too cold, too hot or too dry.</summary>
     public double Suffers;
     /// <summary>The ant that carries it; 0 when it lies.</summary>
@@ -103,6 +122,6 @@ public record struct Tally(long EggsLaid, long Born, long DiedOld, long Starved,
 public readonly record struct Nature(float Nectar, float Insects)
 {
     /// <summary>Enough for a colony of about two hundred.</summary>
-    public static readonly Nature Default = new(9, 4);
+    public static readonly Nature Default = new(11, 4);
     public bool IsValid => Nectar is >= 0 and <= 1_000 && Insects is >= 0 and <= 1_000;
 }

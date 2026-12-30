@@ -92,6 +92,8 @@ public sealed partial class ColonySim
             Journal?.Note(a, Tick);
             Do(ref a, e, act, senses);
             Live(ref a, e);
+            a.Dust = Math.Min(1, a.Dust + (senses.Underground ? Life.DustInside : Life.DustOutside) * ColonyClock.DecisionEvery * ColonyClock.TickSeconds);
+            a.WantSpeed *= 1 - Life.DustSlows * a.Dust;
         }
         foreach (ref var a in ants)
         {
@@ -130,7 +132,7 @@ public sealed partial class ColonySim
         if (act != AntAct.Dig) a.DigDone = 0;
         // what it carried is not there any more: the dead crumble, a pupa becomes an ant
         if (a.Carries is Load.Corpse or Load.Brood && !IsHeld(a)) { a.Carries = Load.None; a.Fetches = 0; }
-        if (a.Fetches != 0 && a.Carries == Load.None && a.Behaviour is not (Behaviour.ClearDead or Behaviour.MoveBrood)) a.Fetches = 0;
+        if (a.Fetches != 0 && a.Carries == Load.None && a.Behaviour is not (Behaviour.ClearDead or Behaviour.MoveBrood or Behaviour.Groom or Behaviour.ShareFood or Behaviour.CheckBrood)) a.Fetches = 0;
         if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target || a.Behaviour is Behaviour.Eat) { a.Target = 0; a.BusyUntil = 0; }
 
         if (act == AntAct.Claim && a.Target == 0 && a.Carries == Load.None && senses.Food.Id != 0 && FindFood(senses.Food.Id) is >= 0 and var wanted)
@@ -165,6 +167,7 @@ public sealed partial class ColonySim
                     a.Carries = Load.Soil;
                     a.FoodMark = a.FoundMark = FullMark;
                     SoilDug++;
+                    a.Dust = Math.Min(1, a.Dust + Life.DustPerGrain);
                 }
             }
         }
