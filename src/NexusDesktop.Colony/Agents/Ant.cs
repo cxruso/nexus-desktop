@@ -15,13 +15,17 @@ public enum Behaviour : byte
     /// <summary>Looks for food away from the nest, takes a load, brings it home.</summary>
     Forage = 2,
     FollowTrail = 3,
+    /// <summary>Goes to eat: home to the stores, or at food it has found.</summary>
+    Eat = 4,
+    /// <summary>Fetches bites from the stores for larvae and the queen.</summary>
+    Tend = 5,
 }
 
 /// <summary>What an ant holds in its jaws. The numbers are in saved colonies: only ever add at the end.</summary>
-public enum Load : byte { None = 0, Sugar = 1, Protein = 2 }
+public enum Load : byte { None = 0, Sugar = 1, Protein = 2, SugarBite = 3, ProteinBite = 4 }
 
 /// <summary>
-/// One ant. Hunger, health and the network's memory come with the steps that need them. A struct in one array, so change it in place (ref), never through a copy.
+/// One ant. The network's memory comes with the step that needs it. A struct in one array, so change it in place (ref), never through a copy.
 /// </summary>
 public struct Ant
 {
@@ -66,7 +70,23 @@ public struct Ant
     public long DetourUntil;
     /// <summary>Until then it walks about a little in the middle of a rest.</summary>
     public long StirsUntil;
+    /// <summary>In hours of life, and how many it has: see <see cref="Life"/>.</summary>
+    public double AgeHours, LifeHours;
+    /// <summary>0 (starving) to 1 (full).</summary>
+    public float Energy;
+    /// <summary>1, falling once it starves; dead at 0.</summary>
+    public float Health;
+    /// <summary>Queens only: what she has to make eggs of, 0..1, and how far the next one is.</summary>
+    public float Protein;
+    public double EggReady;
+    /// <summary>The larva it is going to feed, or minus the queen's id; 0 for none.</summary>
+    public long Tends;
+    /// <summary>There was nothing to eat at home; until then it goes on without.</summary>
+    public long NoMealUntil;
     public Rng Rng;
+
+    /// <summary>0 when born, 1 at the end. The young look after the brood, the old go out.</summary>
+    public readonly float AgeShare => LifeHours > 0 ? (float)Math.Min(1, AgeHours / LifeHours) : 0;
     /// <summary>Why it does what it does, for whoever looks. Not saved: it is there again after the next decision.</summary>
     public Thought Thought;
 }

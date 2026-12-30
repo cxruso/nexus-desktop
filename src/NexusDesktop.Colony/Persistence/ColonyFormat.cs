@@ -9,12 +9,12 @@ namespace NexusDesktop.Colony.Persistence;
 /// <summary>
 /// A saved colony as bytes: "NXCL", the version, the checksum of the contents, then the contents, compressed.
 /// Reading never trusts the file: anything damaged or impossible is an <see cref="InvalidDataException"/>.
-/// Versions 1 to 4 were only ever used while this was first written, so they are not read any more.
+/// Versions 1 to 5 were only ever used while this was first written, so they are not read any more.
 /// When the contents change, raise <see cref="Version"/> and keep reading the older ones.
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 5;
+    public const int Version = 6;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
     public static void Write(ColonySim sim, Stream to)
@@ -79,18 +79,33 @@ public static class ColonyFormat
             w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
             w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
             w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil); w.Write(a.Scouts); w.Write(a.FoundMark);
-            var (state, increment) = a.Rng.State;
-            w.Write(state); w.Write(increment);
+            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil);
+            Write(w, a.Rng);
         }
 
         w.Write(sim.Food.Count);
         foreach (var f in sim.Food)
         {
-            w.Write(f.Id); w.Write(f.Enclosure); w.Write(f.X); w.Write(f.Y); w.Write((byte)f.Kind); w.Write(f.Loads); w.Write(f.Stored);
+            w.Write(f.Id); w.Write(f.Enclosure); w.Write(f.X); w.Write(f.Y); w.Write((byte)f.Kind); w.Write(f.Loads); w.Write(f.Stored); w.Write((byte)f.Eaten);
         }
+
+        w.Write(sim.Pace); w.Write(sim.NextBroodId); Write(w, sim.World);
+        var t = sim.Tally;
+        w.Write(t.EggsLaid); w.Write(t.Born); w.Write(t.DiedOld); w.Write(t.Starved); w.Write(t.BroodLost);
+        w.Write(sim.Brood.Length);
+        foreach (ref readonly var b in sim.Brood)
+        {
+            w.Write(b.Id); w.Write(b.Enclosure); w.Write(b.X); w.Write(b.Y); w.Write((byte)b.Stage); w.Write((byte)b.Caste); w.Write(b.Grown); w.Write(b.Fed); w.Write(b.Suffers);
+        }
+        w.Write(sim.Corpses.Count);
+        foreach (var c in sim.Corpses) { w.Write(c.AntId); w.Write(c.Enclosure); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Caste); w.Write(c.Hours); }
+        w.Write(sim.Nature.Count);
+        foreach (var (id, n) in sim.Nature) { w.Write(id); w.Write(n.Nectar); w.Write(n.Insects); }
         w.Flush();
         return m.ToArray();
     }
+
+    static void Write(BinaryWriter w, Rng rng) { var (state, increment) = rng.State; w.Write(state); w.Write(increment); }
 
     static ColonySim ReadContents(BinaryReader r)
     {
@@ -137,11 +152,14 @@ public static class ColonyFormat
             a.Target = r.ReadInt64(); a.TargetTick = r.ReadInt64(); a.BusyUntil = r.ReadInt64(); a.IgnoresUntil = r.ReadInt64();
             a.HomeX = r.ReadSingle(); a.HomeY = r.ReadSingle(); a.Best = r.ReadSingle(); a.BestTick = r.ReadInt64();
             a.DetourUntil = r.ReadInt64(); a.StirsUntil = r.ReadInt64(); a.Scouts = r.ReadBoolean(); a.FoundMark = r.ReadSingle();
+            a.AgeHours = r.ReadDouble(); a.LifeHours = r.ReadDouble(); a.Energy = r.ReadSingle(); a.Health = r.ReadSingle(); a.Protein = r.ReadSingle(); a.EggReady = r.ReadDouble();
+            a.Tends = r.ReadInt64(); a.NoMealUntil = r.ReadInt64();
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
                 && a.Eagerness is >= 0 and <= 1 && Enum.IsDefined(a.Carries) && a.HomeMark is >= 0 and <= 1e6f && a.FoodMark is >= 0 and <= 1e6f
                 && a.FoundMark is >= 0 and <= 1e6f && float.IsFinite(a.HomeX) && float.IsFinite(a.HomeY) && float.IsFinite(a.Best)
+                && a.AgeHours is >= 0 and <= 1e6 && a.LifeHours is > 0 and <= 1e6 && a.Energy is >= 0 and <= 1 && a.Health is > 0 and <= 1 && a.Protein is >= 0 and <= 1 && a.EggReady is >= 0 and <= 1e3
                 && a.BornTick >= 0 && a.BornTick <= tick && a.BehaviourTick >= 0 && a.BehaviourTick <= tick && enclosures.TryGetValue(a.Enclosure, out var home) && home.IsOpen(a.X, a.Y), "an impossible ant");
             last = a.Id;
         }
@@ -151,13 +169,44 @@ public static class ColonyFormat
         last = 0;
         for (int i = 0; i < pieces; i++)
         {
-            var f = new FoodItem(r.ReadInt64(), r.ReadInt32(), r.ReadSingle(), r.ReadSingle(), (FoodKind)r.ReadByte(), r.ReadInt32(), r.ReadBoolean());
-            Check(f.Id > last && f.Id < nextFood && Enum.IsDefined(f.Kind) && f.Loads is >= 1 and <= ColonySim.MaxLoads
+            var f = new FoodItem(r.ReadInt64(), r.ReadInt32(), r.ReadSingle(), r.ReadSingle(), (FoodKind)r.ReadByte(), r.ReadInt32(), r.ReadBoolean(), r.ReadByte());
+            Check(f.Eaten < Life.BitesPerLoad && f.Id > last && f.Id < nextFood && Enum.IsDefined(f.Kind) && f.Loads is >= 1 and <= ColonySim.MaxLoads
                 && enclosures.TryGetValue(f.Enclosure, out var box) && box.IsOpen(f.X, f.Y), "an impossible piece of food");
             last = f.Id;
             food.Add(f);
         }
-        return new ColonySim(seed, tick, nextEnclosure, nextAnt, nextFood, ordered, ants, food);
+        float pace = r.ReadSingle();
+        long nextBrood = r.ReadInt64();
+        var world = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
+        var tally = new Tally(r.ReadInt64(), r.ReadInt64(), r.ReadInt64(), r.ReadInt64(), r.ReadInt64());
+        Check(pace is >= 0 and <= ColonySim.MaxPace, "an impossible pace");
+        bool Fits(int enclosure, float x, float y) => enclosures.TryGetValue(enclosure, out var at) && at.IsOpen(x, y);
+        var brood = new Brood[Count(r, ColonySim.MaxBrood, "brood")];
+        last = 0;
+        foreach (ref var b in brood.AsSpan())
+        {
+            b.Id = r.ReadInt64(); b.Enclosure = r.ReadInt32(); b.X = r.ReadSingle(); b.Y = r.ReadSingle(); b.Stage = (Stage)r.ReadByte(); b.Caste = (Caste)r.ReadByte();
+            b.Grown = r.ReadDouble(); b.Fed = r.ReadSingle(); b.Suffers = r.ReadDouble();
+            Check(b.Id > last && b.Id < nextBrood && Enum.IsDefined(b.Stage) && Enum.IsDefined(b.Caste) && b.Grown is >= 0 and <= 1 && b.Fed is >= 0 and <= 1 && b.Suffers is >= 0 and <= 1e6
+                && Fits(b.Enclosure, b.X, b.Y), "impossible brood");
+            last = b.Id;
+        }
+        var corpses = new Corpse[Count(r, ColonySim.MaxCorpses, "dead ants")];
+        foreach (ref var c in corpses.AsSpan())
+        {
+            c.AntId = r.ReadInt64(); c.Enclosure = r.ReadInt32(); c.X = r.ReadSingle(); c.Y = r.ReadSingle(); c.Caste = (Caste)r.ReadByte(); c.Hours = r.ReadDouble();
+            Check(Enum.IsDefined(c.Caste) && c.Hours is >= 0 and <= 1e6 && Fits(c.Enclosure, c.X, c.Y), "an impossible dead ant");
+        }
+        var nature = new Dictionary<int, Nature>();
+        for (int n = Count(r, ColonySim.MaxEnclosures, "enclosures with a nature"); n > 0; n--)
+        {
+            int id = r.ReadInt32();
+            var given = new Nature(r.ReadSingle(), r.ReadSingle());
+            Check(enclosures.ContainsKey(id) && given.IsValid && nature.TryAdd(id, given), "an impossible nature");
+        }
+        var sim = new ColonySim(seed, tick, nextEnclosure, nextAnt, nextFood, ordered, ants, food);
+        sim.LoadLife(pace, nextBrood, world, tally, brood, corpses, nature);
+        return sim;
     }
 
     static int Count(BinaryReader r, int max, string what)

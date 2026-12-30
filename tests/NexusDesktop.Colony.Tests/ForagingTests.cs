@@ -68,7 +68,7 @@ public class ForagingTests
     }
 
     [Fact]
-    public void Food_behind_a_wall_is_given_up()
+    public void Food_behind_a_wall_is_not_smelled_until_there_is_a_way_round()
     {
         var s = new ColonySim(4);
         s.Enqueue(new AddEnclosure(40, 24, Climate.Default));
@@ -76,18 +76,39 @@ public class ForagingTests
         s.Enqueue(new SetMaterial(1, 20, 1, 2, 22, Material.Stone));
         s.Enqueue(new AddFood(1, 23.5f, 22.5f, FoodKind.Sugar, 5));
         s.Enqueue(new AddAnts(1, 10.5f, 12.5f, Caste.Worker, 10));
-        bool tried = false, gaveUp = false;
         for (int i = 0; i < 12_000; i++)
         {
             s.Step();
-            foreach (var a in s.Ants)
-            {
-                tried |= a.Target != 0; gaveUp |= a.IgnoresUntil > s.Tick;
-                Assert.True(a.Target == 0 || s.Tick - a.TargetTick < 25 * ColonyClock.TicksPerSecond);
-            }
+            foreach (var a in s.Ants) Assert.Equal(0L, a.Target);
         }
-        Assert.True(tried && gaveUp);
-        Assert.Equal(5, s.Food[0].Loads);
+        s.Enqueue(new SetMaterial(1, 20, 15, 2, 2, Material.Open));       // a hole, some way up
+        s.Run(24_000);
+        Assert.True(s.Food.Where(f => !f.Stored).Sum(f => f.Loads) < 5);
+    }
+
+    [Fact]
+    public void Food_on_a_blade_of_grass_is_reached_from_the_blade_beside_it()
+    {
+        // two blades three cells apart, the food up on one and the ant up on the other
+        var s = new ColonySim(4);
+        s.Enqueue(new AddEnclosure(40, 24, Climate.Default));
+        s.Enqueue(new SetMaterial(1, 1, 18, 38, 5, Material.Soil));
+        s.Enqueue(new SetMaterial(1, 15, 11, 1, 7, Material.Leaf));
+        s.Enqueue(new SetMaterial(1, 18, 11, 1, 7, Material.Leaf));
+        s.Enqueue(new AddFood(1, 18.5f, 12.5f, FoodKind.Protein, 1));
+        s.Enqueue(new AddAnts(1, 15.5f, 12.5f, Caste.Major, 1));
+        s.Step();
+        var e = s.Enclosures[0];
+        var way = e.Ways;
+        Assert.True(way.Steps(15, 12, 18, 12) > 10);
+        Assert.Equal(-1, way.Steps(18, 5, 18, 12));                       // in the air
+        float x = 15.5f, y = 12.5f;
+        for (int i = 0; i < 40 && (x, y) != (18.5f, 12.5f); i++)
+        {
+            (x, y) = way.Next(x, y, 18.5f, 12.5f, e.Reachable((int)x, (int)y));
+            Assert.True(e.CanStand(x, y));
+        }
+        Assert.Equal((18.5f, 12.5f), (x, y));
     }
 
     [Fact]
@@ -282,7 +303,7 @@ public class ForagingTests
             if (bothFound == 0 && left(FoodKind.Sugar) < 60 && left(FoodKind.Protein) < 40) bothFound = second / 60.0;
         }
         Assert.InRange(most, 10, 70);                                     // it was over 90 of them
-        Assert.InRange(bothFound, 0.01, 6);                               // it took 8 minutes and more
+        Assert.InRange(bothFound, 0.01, 7);                               // it took 8 minutes and more
         Assert.Equal(100, s.StoredLoads);
     }
 

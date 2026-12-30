@@ -11,7 +11,7 @@ namespace NexusDesktop.Colony;
 /// One thread owns it: that thread alone calls <see cref="Step"/>, reads the state and saves. Only
 /// <see cref="Enqueue"/> may be called from anywhere.
 /// </summary>
-public sealed class ColonySim
+public sealed partial class ColonySim
 {
     public const int MaxAnts = 20_000, MaxEnclosures = 64, MaxFoodItems = 10_000, MaxLoads = 100_000;
     /// <summary>In all enclosures together: about 150 MB of cells.</summary>
@@ -23,7 +23,6 @@ public sealed class ColonySim
     readonly ConcurrentQueue<ColonyCommand> _queue = new();
     readonly List<LoggedCommand> _log = new();
     readonly SpatialHash _near = new();
-    readonly Dictionary<long, int> _claims = new();     // food id -> ants going to it or cutting
 
     public ulong Seed { get; }
     /// <summary>Ticks done so far.</summary>
@@ -51,7 +50,7 @@ public sealed class ColonySim
     internal long NextAntId { get; private set; } = 1;
     internal long NextFoodId { get; private set; } = 1;
 
-    public ColonySim(ulong seed) => Seed = seed;
+    public ColonySim(ulong seed) { Seed = seed; _world = Rng.For(seed, -2); }
 
     /// <summary>From a saved colony; the caller has checked the parts.</summary>
     internal ColonySim(ulong seed, long tick, int nextEnclosure, long nextAnt, long nextFood,
@@ -81,17 +80,18 @@ public sealed class ColonySim
         }
 
         _near.Rebuild(_enclosures, Ants);
-        CountClaims();
+        LookAround();
         var ants = CollectionsMarshal.AsSpan(_ants);
         // decide first, all from the same moment; then act
         foreach (ref var a in ants)
         {
             if (!ColonyClock.Decides(a.Id, Tick)) continue;
             var e = FindEnclosure(a.Enclosure)!;
-            var senses = Senses.Of(a, e, _near, _food, _claims);
+            var senses = Senses.Of(a, e, _near, _around);
             var act = RuleAnts.Decide(ref a, senses, Tick);
             Journal?.Note(a, Tick);
             Do(ref a, e, act, senses);
+            Live(ref a, e);
         }
         foreach (ref var a in ants)
         {
@@ -103,8 +103,10 @@ public sealed class ColonySim
         }
 
         DropFood();
+        BuryTheDead();
 
         Tick++;
+        if (Tick % ColonyClock.TicksPerSecond == 0) StepLife();
         if (Tick % ColonyClock.ScentEvery == 0) foreach (var e in _enclosures) e.StepFields(climate: false);
         if (Tick % ColonyClock.ClimateEvery == 0) foreach (var e in _enclosures) e.StepFields(climate: true);
     }
@@ -112,14 +114,8 @@ public sealed class ColonySim
     /// <summary>What an ant notices where it is. The other ants are as they were at the start of the last tick.</summary>
     public Senses? SensesOf(long antId)
     {
-        foreach (ref readonly var a in Ants) if (a.Id == antId) return Senses.Of(a, FindEnclosure(a.Enclosure)!, _near, _food, _claims);
+        foreach (ref readonly var a in Ants) if (a.Id == antId) return Senses.Of(a, FindEnclosure(a.Enclosure)!, _near, _around);
         return null;
-    }
-
-    void CountClaims()
-    {
-        _claims.Clear();
-        foreach (ref readonly var a in Ants) if (a.Target != 0) CollectionsMarshal.GetValueRefOrAddDefault(_claims, a.Target, out _)++;
     }
 
     /// <summary>
@@ -129,12 +125,12 @@ public sealed class ColonySim
     void Do(ref Ant a, Enclosure e, AntAct act, in Senses senses)
     {
         int at = a.Target == 0 ? -1 : FindFood(a.Target);
-        if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target) { a.Target = 0; a.BusyUntil = 0; }
+        if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target || a.Behaviour is Behaviour.Eat) { a.Target = 0; a.BusyUntil = 0; }
 
         if (act == AntAct.Claim && a.Target == 0 && a.Carries == Load.None && senses.Food.Id != 0 && FindFood(senses.Food.Id) is >= 0 and var wanted)
         {
             // asked again here: ants deciding in the same tick can't all have the last place
-            ref int taken = ref CollectionsMarshal.GetValueRefOrAddDefault(_claims, senses.Food.Id, out _);
+            ref int taken = ref CollectionsMarshal.GetValueRefOrAddDefault(_around.Claims, senses.Food.Id, out _);
             if (taken < Math.Min(_food[wanted].Loads, FoodItem.Places)) { taken++; a.Target = senses.Food.Id; a.TargetTick = Tick; }
         }
         else if (act == AntAct.Cut && at >= 0 && a.Carries == Load.None && Within(a, _food[at], CutReach))
@@ -150,17 +146,18 @@ public sealed class ColonySim
                 a.Target = 0; a.BusyUntil = 0;
             }
         }
-        else if (act == AntAct.Store && a.Carries != Load.None && Store(a))
+        else if (act == AntAct.Store && a.Carries is Load.Sugar or Load.Protein && Store(a))
         {
             a.Carries = Load.None;
             // the call for help is as strong as the find was big: what it still knows of that is where its mark started
             if (a.FoodMark > 0) e.TopUp(FieldId.Recruitment, a.X, a.Y, 4 * a.FoundMark / FullMark);
             a.FoodMark = 0;
         }
+        else DoWithFood(ref a, act, senses);
 
         // whoever smells a stronger home mark than its own knows a shorter way now. Its own fades faster than the ones on the
         // ground, or ants that linger would renew an old mark for ever and it would lead others astray
-        if (senses.AtHome) { a.HomeX = a.X; a.HomeY = a.Y; }
+        if (senses.AtHome && a.Caste != Caste.Queen) { a.HomeX = a.X; a.HomeY = a.Y; }
         a.HomeMark = senses.AtHome ? FullMark : Math.Max(a.HomeMark * HomeMarkFades, e.Read(FieldId.Home, a.X, a.Y));
         e.TopUp(FieldId.Home, a.X, a.Y, a.HomeMark);
         if (a.Carries != Load.None && a.FoodMark > 0) 
@@ -228,7 +225,8 @@ public sealed class ColonySim
             // a load let go of at the ceiling joins the pile it lands by
             if (f.Stored && FindPile(f.Enclosure, f.X, f.Y, f.Kind, f.Loads, f.Id) is >= 0 and var pile)
             {
-                _food[pile] = _food[pile] with { Loads = _food[pile].Loads + f.Loads };
+                int eaten = _food[pile].Eaten + f.Eaten, whole = eaten >= Life.BitesPerLoad ? 1 : 0;
+                _food[pile] = _food[pile] with { Loads = _food[pile].Loads + f.Loads - whole, Eaten = eaten - whole * Life.BitesPerLoad };
                 _food.RemoveAt(i--);
             }
         }
@@ -294,18 +292,42 @@ public sealed class ColonySim
                 if (c.Count < 1 || c.Count > MaxAnts - _ants.Count) return $"a colony has at most {MaxAnts} ants";
                 for (int i = 0; i < c.Count; i++)
                 {
-                    var a = new Ant { Id = NextAntId++, Caste = c.Caste, Enclosure = c.Enclosure, X = c.X, Y = c.Y, BornTick = Tick };
-                    a.Rng = Rng.For(Seed, a.Id);
-                    a.Heading = a.WantHeading = a.Rng.Range(0, MathF.Tau);
-                    a.HomeX = a.X; a.HomeY = a.Y;
-                    a.Eagerness = a.Rng.NextFloat();
-                    a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick;
+                    // of all ages, or they would all die together
+                    var a = NewAnt(c.Caste, c.Enclosure, c.X, c.Y);
+                    var own = Rng.For(Seed, -1_000 - a.Id);
+                    a.AgeHours = (c.Caste == Caste.Queen ? 0.02 : 0.75) * own.NextFloat() * a.LifeHours;
+                    a.Energy = own.Range(0.6f, 1);
                     _ants.Add(a);
                 }
                 return null;
 
+            case SetPace c:
+                if (c.Pace is not (>= 0 and <= MaxPace)) return $"the pace is 0 to {MaxPace}";
+                Pace = c.Pace;
+                return null;
+
+            case SetNature c:
+                if (FindEnclosure(c.Enclosure) is null) return NoEnclosure(c.Enclosure);
+                if (!c.Nature.IsValid) return "impossible nature";
+                _nature[c.Enclosure] = c.Nature;
+                return null;
+
             default: return $"unknown command {command.GetType().Name}";
         }
+    }
+
+    Ant NewAnt(Caste caste, int enclosure, float x, float y)
+    {
+        var a = new Ant { Id = NextAntId++, Caste = caste, Enclosure = enclosure, X = x, Y = y, BornTick = Tick };
+        a.Rng = Rng.For(Seed, a.Id);
+        a.Heading = a.WantHeading = a.Rng.Range(0, MathF.Tau);
+        a.HomeX = a.X; a.HomeY = a.Y;
+        a.Eagerness = a.Rng.NextFloat();
+        a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick;
+        a.Health = a.Energy = 1;
+        a.Protein = caste == Caste.Queen ? 1 : 0;
+        a.LifeHours = Life.Lifespan(caste) * (0.75 + 0.5 * Rng.For(Seed, -1_000_000_000 - a.Id).NextFloat());
+        return a;
     }
 
     static string NoEnclosure(int id) => $"there is no enclosure {id}";
@@ -317,6 +339,8 @@ public sealed class ColonySim
         {
             foreach (ref readonly var a in Ants) if (a.Enclosure == e.Id) occupied.Add(((int)a.X, (int)a.Y));
             foreach (var f in _food) if (f.Enclosure == e.Id) occupied.Add(((int)f.X, (int)f.Y));
+            foreach (ref readonly var b in Brood) if (b.Enclosure == e.Id) occupied.Add(((int)b.X, (int)b.Y));
+            foreach (var d in _corpses) if (d.Enclosure == e.Id) occupied.Add(((int)d.X, (int)d.Y));
         }
         // clipped to the grid first, in long, so a huge rectangle neither overflows nor takes for ever
         long x0 = Math.Max(0, c.X), x1 = Math.Min(e.Width, (long)c.X + c.Width), y0 = Math.Max(0, c.Y), y1 = Math.Min(e.Height, (long)c.Y + c.Height);

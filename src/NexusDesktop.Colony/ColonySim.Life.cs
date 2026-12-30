@@ -1,0 +1,272 @@
+using System.Runtime.InteropServices;
+using NexusDesktop.Colony.Agents;
+using NexusDesktop.Colony.World;
+
+namespace NexusDesktop.Colony;
+
+/// <summary>Hunger, eggs, brood, age and death, and what the terrarium gives by itself.</summary>
+public sealed partial class ColonySim
+{
+    public const int MaxBrood = 5_000, MaxCorpses = 5_000;
+    public const float MaxPace = 1_000;
+
+    readonly List<Brood> _brood = new();
+    readonly List<Corpse> _corpses = new();
+    readonly Surroundings _around = new();
+    readonly SortedDictionary<int, Nature> _nature = new();
+    Rng _world;
+    Tally _tally;
+    bool _someoneDied;
+
+    /// <summary>
+    /// How fast life goes: 1 as in <see cref="Life"/>, 0 not at all (nobody gets hungry, older or born). A new colony
+    /// starts at 0, see <see cref="SetPace"/>. Walking and scents are not affected.
+    /// </summary>
+    public float Pace { get; private set; }
+    public ReadOnlySpan<Brood> Brood => CollectionsMarshal.AsSpan(_brood);
+    public IReadOnlyList<Corpse> Corpses => _corpses;
+    public Tally Tally => _tally;
+    public IReadOnlyDictionary<int, Nature> Nature => _nature;
+    internal long NextBroodId { get; private set; } = 1;
+    internal Rng World => _world;
+
+    internal void LoadLife(float pace, long nextBrood, Rng world, Tally tally, IEnumerable<Brood> brood, IEnumerable<Corpse> corpses, IEnumerable<KeyValuePair<int, Nature>> nature)
+    {
+        Pace = pace; NextBroodId = nextBrood; _world = world; _tally = tally;
+        _brood.AddRange(brood); _corpses.AddRange(corpses);
+        foreach (var (id, n) in nature) _nature[id] = n;
+    }
+
+    /// <summary>What ants can notice of food, brood and the queen; the same for all of them in one tick.</summary>
+    void LookAround()
+    {
+        _around.Clear();
+        _around.Food = _food;
+        foreach (ref readonly var b in Brood) if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
+        foreach (ref readonly var a in Ants)
+        {
+            if (a.Target != 0) CollectionsMarshal.GetValueRefOrAddDefault(_around.Claims, a.Target, out _)++;
+            if (a.Tends != 0) CollectionsMarshal.GetValueRefOrAddDefault(_around.Tended, a.Tends, out _)++;
+            if (a.Caste != Caste.Queen) continue;
+            // what she lacks most first
+            bool protein = a.Protein < Life.QueenHungryBelow, sugar = a.Energy < Life.QueenHungryBelow;
+            if (protein && a.Protein <= a.Energy) _around.HungryQueens.Add((a.Id, a.Enclosure, a.X, a.Y, FoodKind.Protein));
+            if (sugar) _around.HungryQueens.Add((a.Id, a.Enclosure, a.X, a.Y, FoodKind.Sugar));
+            if (protein && a.Protein > a.Energy) _around.HungryQueens.Add((a.Id, a.Enclosure, a.X, a.Y, FoodKind.Protein));
+        }
+    }
+
+    /// <summary>Eating, fetching bites and feeding. True when the act was one of those.</summary>
+    bool DoWithFood(ref Ant a, AntAct act, in Senses s)
+    {
+        switch (act)
+        {
+            case AntAct.Eat:
+                if (a.Carries == Load.None && Bite(a, s.Meal.Id, FoodKind.Sugar)) a.Energy = Math.Min(1, a.Energy + Life.BiteFillsAnt);
+                return true;
+
+            case AntAct.TakeSugar or AntAct.TakeProtein:
+                var kind = act == AntAct.TakeSugar ? FoodKind.Sugar : FoodKind.Protein;
+                if (a.Carries == Load.None && Bite(a, kind == FoodKind.Sugar ? s.SugarPile.Id : s.ProteinPile.Id, kind)) a.Carries = kind == FoodKind.Sugar ? Load.SugarBite : Load.ProteinBite;
+                return true;
+
+            case AntAct.PutBack:
+                int pile = a.Carries is Load.SugarBite or Load.ProteinBite ? FindPile(a.Enclosure, a.X, a.Y, a.Carries == Load.SugarBite ? FoodKind.Sugar : FoodKind.Protein, 0, 0) : -1;
+                if (pile >= 0 && _food[pile].Eaten > 0) _food[pile] = _food[pile] with { Eaten = _food[pile].Eaten - 1 };
+                a.Carries = Load.None;
+                return true;
+
+            case AntAct.Feed:
+                if (a.Tends > 0 && a.Carries == Load.ProteinBite)
+                {
+                    foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
+                    {
+                        if (b.Id != a.Tends) continue;
+                        if (b.Stage != Stage.Larva || !Near(a, b.Enclosure, b.X, b.Y)) break;
+                        b.Fed = Math.Min(1, b.Fed + Life.BiteFillsLarva);
+                        a.Carries = Load.None;
+                        break;
+                    }
+                }
+                else if (a.Tends < 0 && a.Carries is Load.SugarBite or Load.ProteinBite)
+                {
+                    foreach (ref var q in CollectionsMarshal.AsSpan(_ants))
+                    {
+                        if (q.Id != -a.Tends) continue;
+                        if (!Near(a, q.Enclosure, q.X, q.Y)) break;
+                        if (a.Carries == Load.SugarBite) q.Energy = Math.Min(1, q.Energy + Life.BiteFillsQueen); else q.Protein = Math.Min(1, q.Protein + Life.BiteProtein);
+                        a.Carries = Load.None;
+                        break;
+                    }
+                }
+                a.Tends = 0;
+                return true;
+
+            default: return false;
+        }
+    }
+
+    static bool Near(in Ant a, int enclosure, float x, float y) =>
+        a.Enclosure == enclosure && (a.X - x) * (a.X - x) + (a.Y - y) * (a.Y - y) <= CutReach * CutReach;
+
+    /// <summary>Takes one bite of a piece of food or a pile the ant is at.</summary>
+    bool Bite(in Ant a, long foodId, FoodKind kind)
+    {
+        int i = foodId == 0 ? -1 : FindFood(foodId);
+        if (i < 0 || _food[i].Kind != kind || !Within(a, _food[i], CutReach)) return false;
+        var f = _food[i];
+        if (f.Eaten + 1 < Life.BitesPerLoad) _food[i] = f with { Eaten = f.Eaten + 1 };
+        else if (f.Loads > 1) _food[i] = f with { Loads = f.Loads - 1, Eaten = 0 };
+        else _food.RemoveAt(i);
+        return true;
+    }
+
+    /// <summary>One decision's worth of hunger, age and, for a queen, eggs.</summary>
+    void Live(ref Ant a, Enclosure e)
+    {
+        if (Pace <= 0 || a.Health <= 0) return;
+        double hours = Pace * ColonyClock.DecisionEvery * (double)ColonyClock.TickSeconds / 3600;
+        a.AgeHours += hours;
+        double full = a.Caste == Caste.Queen ? Life.QueenHours : a.Speed > 0.5f ? Life.WalkingHours : Life.RestingHours;
+        a.Energy = (float)Math.Max(0, a.Energy - hours / full);
+        a.Health = (float)Math.Min(1, a.Health + (a.Energy > 0 ? hours : -hours) / Life.WeakeningHours);
+        if (a.AgeHours >= a.LifeHours) { a.Health = 0; a.Thought = new(Reason.DiedOld, Cue.None, (float)a.AgeHours); }
+        else if (a.Health <= 0) { a.Health = 0; a.Thought = new(Reason.Starved, Cue.None, (float)a.AgeHours); }
+        if (a.Health <= 0) { _someoneDied = true; return; }
+
+        if (a.Caste != Caste.Queen || a.Protein < Life.EggProtein || a.Energy < 0.2f || _brood.Count >= MaxBrood) return;
+        // she lays less when larvae around her go hungry, and nothing when a third do: more mouths would only make it worse
+        int larvae = 0, hungry = 0;
+        foreach (ref readonly var b in Brood)
+            if (b.Stage == Stage.Larva && b.Enclosure == a.Enclosure && MathF.Abs(b.X - a.X) < Senses.NestReach && MathF.Abs(b.Y - a.Y) < Senses.NestReach)
+            { larvae++; if (b.Fed < 0.3f) hungry++; }
+        float ease = larvae == 0 ? 1 : Math.Max(0, 1 - 3 * hungry / (float)larvae);
+        a.EggReady += hours * Life.EggsPerHour * a.Protein * ease * Life.Warmth(e.Read(FieldId.Temperature, a.X, a.Y));
+        if (a.EggReady < 1) return;
+        a.EggReady = 0;
+        a.Protein -= Life.EggProtein;
+        float x = a.X + a.Rng.Range(-7, 7);
+        if (!e.IsOpen(x, a.Y) || e.MaterialAt((int)x, (int)a.Y) != e.MaterialAt((int)a.X, (int)a.Y)) x = a.X;
+        float kindOf = a.Rng.NextFloat();
+        _brood.Add(new Brood { Id = NextBroodId++, Enclosure = a.Enclosure, X = x, Y = a.Y, Caste = kindOf < 0.06f ? Caste.Soldier : kindOf < 0.14f ? Caste.Major : Caste.Worker });
+        _tally.EggsLaid++;
+    }
+
+    /// <summary>Once a second: brood grows, the dead crumble, the terrarium gives.</summary>
+    void StepLife()
+    {
+        if (Pace <= 0) return;
+        double hours = Pace / 3600.0;
+        for (int i = 0; i < _brood.Count; i++)
+        {
+            ref var b = ref CollectionsMarshal.AsSpan(_brood)[i];
+            var e = FindEnclosure(b.Enclosure)!;
+            while (e.IsOpen(b.X, b.Y + 1)) b.Y++;
+            float temperature = e.Read(FieldId.Temperature, b.X, b.Y), warmth = Life.Warmth(temperature);
+            bool bad = warmth <= 0 || (b.Stage != Stage.Pupa && e.Read(FieldId.Humidity, b.X, b.Y) < 0.2f);
+            if (b.Stage == Stage.Larva) { b.Fed = (float)Math.Max(0, b.Fed - hours / Life.LarvaFullHours); bad |= b.Fed <= 0; }
+            b.Suffers = bad ? b.Suffers + hours : 0;
+            if (b.Suffers > Life.StarvesAfter) { _brood.RemoveAt(i--); _tally.BroodLost++; continue; }
+            if (bad) continue;
+            b.Grown += hours * warmth / (b.Stage == Stage.Egg ? Life.EggHours : b.Stage == Stage.Larva ? Life.LarvaHours : Life.PupaHours);
+            if (b.Grown < 1) continue;
+            if (b.Stage == Stage.Pupa)
+            {
+                if (_ants.Count >= MaxAnts) { b.Grown = 1; continue; }
+                var born = b;
+                _brood.RemoveAt(i--);
+                Hatch(born);
+                continue;
+            }
+            b.Stage++; b.Grown = 0;
+            if (b.Stage == Stage.Larva) b.Fed = 0.6f;
+        }
+
+        for (int i = 0; i < _corpses.Count; i++)
+        {
+            var c = _corpses[i];
+            var e = FindEnclosure(c.Enclosure)!;
+            while (e.IsOpen(c.X, c.Y + 1)) c.Y++;
+            c.Hours += hours;
+            if (c.Hours > Life.CorpseHours) { _corpses.RemoveAt(i--); continue; }
+            _corpses[i] = c;
+            e.TopUp(FieldId.Waste, c.X, c.Y, 5);
+        }
+
+        foreach (var (id, nature) in _nature)
+        {
+            var e = FindEnclosure(id)!;
+            int lying = 0;
+            foreach (var f in _food) if (!f.Stored && f.Enclosure == id) lying += f.Loads;
+            if (lying >= 40) continue;                                    // enough about: it would only pile up
+            if (_world.NextFloat() < nature.Nectar * hours / 4.5) Give(e, FoodKind.Sugar, 3 + (int)(_world.NextFloat() * 4));
+            if (_world.NextFloat() < nature.Insects * hours / 4) Give(e, FoodKind.Protein, 3 + (int)(_world.NextFloat() * 3));
+        }
+    }
+
+    /// <summary>Nectar on some leaf, or an insect somewhere on the ground, but not down the nest.</summary>
+    void Give(Enclosure e, FoodKind kind, int loads)
+    {
+        if (_food.Count >= MaxFoodItems) return;
+        for (int tries = 0; tries < 300; tries++)
+        {
+            int x = 1 + (int)(_world.NextFloat() * (e.Width - 2)), y = 1 + (int)(_world.NextFloat() * (e.Height - 2));
+            if (kind == FoodKind.Sugar)
+            {
+                if (e.MaterialAt(x, y) != Material.Leaf) continue;
+            }
+            else
+            {
+                y = 1;
+                if (e.MaterialAt(x, y) != Material.Open) continue;
+                while (e.IsOpen(x, y + 1)) y++;
+                if (e.MaterialAt(x, y) == Material.Dug) continue;
+            }
+            _food.Add(new FoodItem(NextFoodId++, e.Id, x + 0.5f, y + 0.5f, kind, loads));
+            return;
+        }
+    }
+
+    void Hatch(in Brood b)
+    {
+        var a = NewAnt(b.Caste, b.Enclosure, b.X, b.Y);
+        a.AgeHours = 0;
+        a.Energy = 0.7f;
+        _ants.Add(a);
+        _tally.Born++;
+    }
+
+    void BuryTheDead()
+    {
+        if (!_someoneDied) return;
+        _someoneDied = false;
+        for (int i = 0; i < _ants.Count; i++)
+        {
+            var a = _ants[i];
+            if (a.Health > 0) continue;
+            Journal?.Note(a, Tick);
+            if (a.Thought.Reason == Reason.Starved) _tally.Starved++; else _tally.DiedOld++;
+            if (_corpses.Count < MaxCorpses) _corpses.Add(new Corpse { AntId = a.Id, Enclosure = a.Enclosure, X = a.X, Y = a.Y, Caste = a.Caste });
+            // what it carried is there for others
+            if (a.Carries is Load.Sugar or Load.Protein && _food.Count < MaxFoodItems)
+                _food.Add(new FoodItem(NextFoodId++, a.Enclosure, a.X, a.Y, a.Carries == Load.Sugar ? FoodKind.Sugar : FoodKind.Protein, 1,
+                    Stored: FindEnclosure(a.Enclosure)!.MaterialAt((int)a.X, (int)a.Y) == Material.Dug));
+        }
+        _ants.RemoveAll(a => a.Health <= 0);
+    }
+}
+
+/// <summary>What there is to notice in one tick, for <see cref="Senses"/>.</summary>
+public sealed class Surroundings
+{
+    public IReadOnlyList<FoodItem> Food = Array.Empty<FoodItem>();
+    /// <summary>Food id: how many ants are going to it or cutting.</summary>
+    public readonly Dictionary<long, int> Claims = new();
+    /// <summary>Larva id, or minus a queen's id: how many ants are on their way to feed it.</summary>
+    public readonly Dictionary<long, int> Tended = new();
+    public readonly List<(long Id, int Enclosure, float X, float Y)> HungryLarvae = new();
+    /// <summary>Twice if she needs both.</summary>
+    public readonly List<(long Id, int Enclosure, float X, float Y, FoodKind Needs)> HungryQueens = new();
+
+    public void Clear() { Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); }
+}

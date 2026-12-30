@@ -9,7 +9,9 @@ public enum Reason : byte
     // moments, when it changes its mind
     SetsOutToScout, AnswersCall, PicksUpTrail, LosesTrail, TrailEnds, FindsNothing, HasSearchedEnough, CannotReachFood,
     StoresAndGoesBack, StoresAndRests, NoNestToFind,
+    NothingToEat, PutsBiteBack, DiedOld, Starved,
     // what it goes on doing
+    Eats, GoesHomeToEat, FetchesBite, FeedsLarva, FeedsQueen,
     Rests, HeadsHome, LeavesNest, Scouts, LooksForFood, SearchesAround, FollowsTrail, GoesToFood, CutsFood, CarriesHome, LooksForPile,
     Patrols, QueenStays, QueenShifts,
 }
@@ -46,6 +48,15 @@ public readonly record struct Thought(Reason Reason, Cue Cue = Cue.None, float A
             Reason.StoresAndGoesBack => ("Puts its load down and goes back", "There was more left at the food when it took this piece."),
             Reason.StoresAndRests => ("Puts its load down and rests", "It carried the last piece, or its marks had faded: nothing to go back for."),
             Reason.NoNestToFind => ("Goes looking for food instead", "It has looked for a nest for 3 minutes and smells no home anywhere."),
+            Reason.NothingToEat => ("Finds nothing to eat at home", $"It is at {Percent(A)} of its strength and smells no sugar in the stores."),
+            Reason.PutsBiteBack => ("Puts a bite back", "Whoever it was for has had enough in the meantime."),
+            Reason.DiedOld => ("Has died of old age", $"It lived for {N(A)} hours."),
+            Reason.Starved => ("Has starved", "It went without food for too long."),
+            Reason.Eats => (B > 0 ? "Eats from the stores" : "Eats what it has found", $"It is hungry: at {Percent(A)} of its strength when it decided to."),
+            Reason.GoesHomeToEat => ("Goes home to eat", $"It is hungry, at {Percent(A)} of its strength. {by}".Trim()),
+            Reason.FetchesBite => ("Fetches a bite of " + (B > 0 ? "sugar" : "protein"), A > 0 ? "The queen is hungry." : "It smells a hungry larva."),
+            Reason.FeedsLarva => ("Feeds a larva", "It takes the bite of protein to the nearest hungry one."),
+            Reason.FeedsQueen => ("Feeds the queen", A > 0 ? "Sugar keeps her going." : "She makes her eggs from protein."),
             Reason.Rests => ("Rests in the nest", B > 0.02f
                 ? $"It is home. It hears a call for help that is {Strength(B)}: the chance that it goes within a minute is {Percent(A)}."
                 : $"It is home and nobody calls. At its eagerness it sets out about {Often(A)}."),
@@ -62,7 +73,7 @@ public readonly record struct Thought(Reason Reason, Cue Cue = Cue.None, float A
             Reason.CarriesHome => ("Carries food home", (by + (A > 0 ? " It marks the way, because there is more." : " It leaves no trail: there is nothing more to fetch.")).Trim()),
             Reason.LooksForPile => ("Looks for a place to unload", "It is home, but not yet next to a pile of what it carries."),
             Reason.Patrols => ("Walks its rounds", "Soldiers walk about near the nest and rest in turns. They don't look for food."),
-            Reason.QueenStays => ("Stays in her chamber", "She hardly moves; the colony comes to her."),
+            Reason.QueenStays => ("Stays in her chamber", $"The workers bring her what she needs. Protein for eggs: {Percent(A)}, strength: {Percent(B)}."),
             Reason.QueenShifts => ("Shifts her place a little", "She does that now and then, and never goes far from her own scent."),
             _ => (Reason.ToString(), ""),
         };

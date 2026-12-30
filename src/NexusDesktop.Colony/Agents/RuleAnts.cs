@@ -3,7 +3,7 @@ using NexusDesktop.Colony.World;
 namespace NexusDesktop.Colony.Agents;
 
 /// <summary>What an ant wants to do with its jaws. The world decides whether it can.</summary>
-public enum AntAct { None, Claim, Cut, Store }
+public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack }
 
 /// <summary>
 /// The hand-written ants: they decide by simple rules, from what they sense and nothing else. They show that the world
@@ -28,6 +28,7 @@ public static class RuleAnts
         ref readonly var home = ref s.Scents[(int)FieldId.Home];
         bool trusts = tick >= a.IgnoresUntil;
 
+        if (a.Carries is Load.SugarBite or Load.ProteinBite) return Tend(ref a, s, tick);
         if (a.Carries != Load.None)
         {
             Start(ref a, Behaviour.Forage, tick);
@@ -42,6 +43,14 @@ public static class RuleAnts
             return AntAct.Store;
         }
 
+        if (GoesToEat(ref a, s, tick, out var bite)) return bite;
+        if (a.Behaviour is Behaviour.Eat) Start(ref a, s.Underground ? Behaviour.Rest : Behaviour.Forage, tick);
+        if (a.Behaviour is Behaviour.Tend || (a.Behaviour is Behaviour.Rest && WantsToTend(ref a, s)))
+        {
+            var care = Tend(ref a, s, tick);
+            if (a.Behaviour is Behaviour.Tend) return care;
+        }
+
         if (a.Behaviour != Behaviour.Rest && s.Food.Id != 0 && trusts)
         {
             if (a.Target != 0 && a.BusyUntil == 0 && tick - a.TargetTick > 20 * Second)
@@ -51,7 +60,7 @@ public static class RuleAnts
                 Because(ref a, Reason.CannotReachFood);
                 return AntAct.None;
             }
-            Motor.GoTo(ref a, s.Food.X, s.Food.Y);
+            Motor.GoTo(ref a, s.Food);
             Because(ref a, Reason.GoesToFood, Cue.FoodSmell, s.Food.Distance);
             if (a.Target == 0) return AntAct.Claim;
             if (s.Food.Distance > 1.2f) return AntAct.None;
@@ -74,15 +83,18 @@ public static class RuleAnts
                 }
                 Settle(ref a, tick);
                 // seldom by itself, and then as a scout; or because a loaded nestmate has just come in, to follow its trail
-                float eager = 0.1f + 0.9f * a.Eagerness * a.Eagerness, luck = a.Rng.NextFloat() / eager;
+                // the older the more it goes out; fewer scouts while there is plenty of both in store, more when it is hungry itself or smells
+                // a hungry larva and nothing to give it
+                float eager = (0.1f + 0.9f * a.Eagerness * a.Eagerness) * (0.4f + 1.2f * a.AgeShare), luck = a.Rng.NextFloat() / eager;
+                float scouts = ScoutsOut * (0.4f + (s.SugarStored < Plenty ? 0.3f : 0) + (s.ProteinStored < Plenty ? 0.3f : 0)) * (a.Energy < Life.HungryBelow(a) || (s.Larva.Id != 0 && s.ProteinPile.Id == 0) ? 3 : 1);
                 float recruited = Recruits * s.Scents[(int)FieldId.Recruitment].Level;
                 float call = s.Scents[(int)FieldId.Recruitment].Level;
-                Because(ref a, Reason.Rests, Cue.None, PerMinute(eager * (ScoutsOut + recruited)), call);
-                if (luck < ScoutsOut + recruited)
+                Because(ref a, Reason.Rests, Cue.None, PerMinute(eager * (scouts + recruited)), call);
+                if (luck < scouts + recruited)
                 {
                     Start(ref a, Behaviour.Forage, tick);
-                    a.Scouts = luck < ScoutsOut;
-                    if (a.Scouts) Because(ref a, Reason.SetsOutToScout, Cue.None, PerMinute(eager * ScoutsOut)); else Because(ref a, Reason.AnswersCall, Cue.None, call);
+                    a.Scouts = luck < scouts;
+                    if (a.Scouts) Because(ref a, Reason.SetsOutToScout, Cue.None, PerMinute(eager * scouts)); else Because(ref a, Reason.AnswersCall, Cue.None, call);
                 }
                 return AntAct.None;
 
@@ -125,9 +137,97 @@ public static class RuleAnts
         return AntAct.None;
     }
 
+    /// <summary>Loads of a kind in the stores around it from which on an ant finds them well filled.</summary>
+    const int Plenty = 8;
+    /// <summary>Loads of protein below which the larvae come before the queen.</summary>
+    const int Scarce = 3;
+
+    /// <summary>
+    /// A hungry ant goes home to the stores, or eats what it finds outside. When there is nothing at home it goes out
+    /// after all: a colony that runs short sends out more and more, without anybody knowing that it does.
+    /// </summary>
+    static bool GoesToEat(ref Ant a, in Senses s, long tick, out AntAct act)
+    {
+        act = AntAct.None;
+        bool eating = a.Behaviour == Behaviour.Eat, meal = s.Meal.Id != 0;
+        if (eating ? a.Energy > 0.85f : a.Energy > Life.HungryBelow(a)) return false;
+        if (!meal && tick < a.NoMealUntil) return false;
+        Start(ref a, Behaviour.Eat, tick);
+        a.Tends = 0;
+        if (meal)
+        {
+            Motor.GoTo(ref a, s.Meal);
+            Because(ref a, Reason.Eats, Cue.FoodSmell, a.Energy, s.Underground ? 1 : 0);
+            if (s.Meal.Distance <= 1.2f) act = AntAct.Eat;
+            else if (tick - a.BehaviourTick > 60 * Second) { a.NoMealUntil = tick + 60 * Second; return false; }
+            return true;
+        }
+        bool there = s.Scents[(int)FieldId.BroodQueen].Level >= 0.95f;
+        if (tick - a.BehaviourTick < (there ? 30 : 90) * Second)
+        {
+            // at the queen's and no store to be smelled: a look further down before it gives up
+            var by = Cue.FreshAir;
+            if (there) Motor.Follow(ref a, s.Air, 0.4f, away: true); else by = GoHome(ref a, s, 0.7f, tick);
+            Because(ref a, Reason.GoesHomeToEat, by, a.Energy);
+            return true;
+        }
+        a.NoMealUntil = tick + 180 * Second;
+        if (a.Caste is Caste.Worker or Caste.Major) { Start(ref a, Behaviour.Forage, tick); a.Scouts = false; }
+        Because(ref a, Reason.NothingToEat, Cue.None, a.Energy);
+        return true;
+    }
+
+    /// <summary>Somebody needs feeding and there is something to feed them with. The young see to that far more readily.</summary>
+    static bool WantsToTend(ref Ant a, in Senses s)
+    {
+        bool larva = s.Larva.Id != 0 && s.ProteinPile.Id != 0, queen = s.Queen.Id != 0 && (s.Queen.Kind == FoodKind.Sugar ? s.SugarPile : s.ProteinPile).Id != 0;
+        return (larva || queen) && a.Rng.NextFloat() < 0.12f * (1.05f - a.AgeShare);
+    }
+
+    /// <summary>Fetches a bite and takes it to who needs it, again and again while anybody does.</summary>
+    static AntAct Tend(ref Ant a, in Senses s, long tick)
+    {
+        Start(ref a, Behaviour.Tend, tick);
+        if (a.Carries == Load.None)
+        {
+            // the queen first, if she needs something that is there: she is one, they are many. But when protein runs low
+            // the larvae get it: eggs would only be more to feed
+            bool queen = s.Queen.Id != 0 && (s.Queen.Kind == FoodKind.Sugar ? s.SugarPile.Id != 0 : s.ProteinPile.Id != 0 && (s.ProteinStored >= Scarce || s.Larva.Id == 0));
+            var pile = queen && s.Queen.Kind == FoodKind.Sugar ? s.SugarPile : s.ProteinPile;
+            if ((!queen && s.Larva.Id == 0) || pile.Id == 0 || tick - a.BehaviourTick > 60 * Second)
+            {
+                a.Tends = 0;
+                Start(ref a, Behaviour.Rest, tick);
+                return AntAct.None;
+            }
+            a.Tends = queen ? -s.Queen.Id : s.Larva.Id;
+            Motor.GoTo(ref a, pile);
+            Because(ref a, Reason.FetchesBite, Cue.FoodSmell, queen ? 1 : 0, pile.Kind == FoodKind.Sugar ? 1 : 0);
+            return pile.Distance > 1.2f ? AntAct.None : pile.Kind == FoodKind.Sugar ? AntAct.TakeSugar : AntAct.TakeProtein;
+        }
+
+        bool sugar = a.Carries == Load.SugarBite, toQueen = s.Queen.Id != 0 && (a.Tends < 0 || sugar || s.Larva.Id == 0) && (s.Queen.Kind == FoodKind.Sugar) == sugar;
+        var who = toQueen ? s.Queen : sugar ? default : s.Larva;
+        if (who.Id == 0)
+        {
+            Motor.Rest(ref a);
+            a.Tends = 0;
+            Because(ref a, Reason.PutsBiteBack);
+            return AntAct.PutBack;
+        }
+        a.Tends = toQueen ? -who.Id : who.Id;
+        Motor.GoTo(ref a, who);
+        Because(ref a, toQueen ? Reason.FeedsQueen : Reason.FeedsLarva, Cue.None, sugar ? 1 : 0);
+        if (who.Distance > 1.2f) return AntAct.None;
+        a.BehaviourTick = tick;                                           // that went well: on to the next
+        return AntAct.Feed;
+    }
+
     /// <summary>Walks about around the nest and rests in turns.</summary>
     static AntAct Soldier(ref Ant a, in Senses s, long tick)
     {
+        if (GoesToEat(ref a, s, tick, out var bite)) return bite;
+        if (a.Behaviour is Behaviour.Eat) Start(ref a, Behaviour.Rest, tick);
         bool resting = a.Behaviour == Behaviour.Rest;
         if (a.Rng.NextFloat() < (resting ? 1 / 100f : 1 / 400f)) Start(ref a, resting ? Behaviour.Explore : Behaviour.Rest, tick);
         if (a.Behaviour != Behaviour.Rest) { Motor.Explore(ref a); Because(ref a, Reason.Patrols); }
@@ -136,14 +236,17 @@ public static class RuleAnts
         return AntAct.None;
     }
 
-    /// <summary>Stays where she is, but for a few steps now and then, never far from her own scent.</summary>
+    /// <summary>
+    /// Stays where she is, but for a few steps now and then. Those lead back to where she settled: everybody finds home by
+    /// her scent, so a queen that strays from the stores takes the hungry with her.
+    /// </summary>
     static AntAct Queen(ref Ant a, in Senses s, long tick)
     {
         bool resting = a.Behaviour == Behaviour.Rest;
         if (a.Rng.NextFloat() < (resting ? 1 / 1500f : 1 / 5f)) Start(ref a, resting ? Behaviour.Explore : Behaviour.Rest, tick);
         if (a.Behaviour == Behaviour.Rest) Motor.Rest(ref a);
-        else Motor.Follow(ref a, s.Scents[(int)FieldId.BroodQueen], 0.5f);
-        Because(ref a, a.Behaviour == Behaviour.Rest ? Reason.QueenStays : Reason.QueenShifts);
+        else Motor.Head(ref a, MathF.Atan2(a.HomeY - a.Y, a.HomeX - a.X), 0.5f);
+        Because(ref a, a.Behaviour == Behaviour.Rest ? Reason.QueenStays : Reason.QueenShifts, Cue.None, a.Protein, a.Energy);
         return AntAct.None;
     }
 

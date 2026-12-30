@@ -32,6 +32,7 @@ public sealed class Enclosure
         _materials = new Material[n];
         _conducts = new float[n]; _next = new float[n];
         _standing = new float[n]; _words = width / 64 + 2; _standingBits = new ulong[_words * height]; _daylight = new float[n];
+        Ways = new(this);
         _fields = new float[FieldRule.Count][];
         _inUse = new bool[FieldRule.Count];
         for (int f = 0; f < _fields.Length; f++) _fields[f] = new float[n];
@@ -62,6 +63,8 @@ public sealed class Enclosure
         int cx = (int)MathF.Floor(x), cy = (int)MathF.Floor(y);
         return Contains(cx, cy) && _standing[cy * Width + cx] != 0;
     }
+
+    internal Ways Ways { get; }
 
     /// <summary>
     /// The footholds an ant in cell (x, y) can get to in three steps, as bits: bit 8 * row + column of a 7 x 7 square
@@ -165,6 +168,7 @@ public sealed class Enclosure
 
     void FindFootholds(int left, int top, int width, int height)
     {
+        Ways.Forget();
         for (int y = Math.Max(1, top); y < Math.Min(Height - 1, top + height); y++)
             for (int x = Math.Max(1, left); x < Math.Min(Width - 1, left + width); x++)
             {

@@ -10,8 +10,15 @@ namespace NexusDesktop.Colony.Agents;
 /// </summary>
 public readonly record struct Scent(float Level, float Slope, float Uphill);
 
-/// <summary>Food an ant smells: how far (cells) and which way. Id 0: none.</summary>
-public readonly record struct FoodSense(long Id, float X, float Y, float Distance);
+/// <summary>
+/// Something an ant smells, and that it can walk to: where it is, how far on foot (cells), and which point to head for now
+/// to get there. Id 0: none.
+/// </summary>
+public readonly record struct FoodSense(long Id, float X, float Y, float Distance, FoodKind Kind = FoodKind.Sugar)
+{
+    public float NextX { get; init; }
+    public float NextY { get; init; }
+}
 
 /// <summary>One <see cref="Scent"/> per scent field, indexed by <see cref="FieldId"/>.</summary>
 [InlineArray(Count)]
@@ -50,11 +57,20 @@ public struct Senses
     /// <summary>A pile of what it carries is close enough to add to.</summary>
     public bool PileNear;
     public const float PileReach = 4;
+    /// <summary>In the nest smells carry further: the stores and those who need feeding are noticed from here.</summary>
+    public const float NestReach = 16;
+    /// <summary>The nearest stores; id 0 when there are none about.</summary>
+    public FoodSense SugarPile, ProteinPile;
+    public int SugarStored, ProteinStored;
+    /// <summary>What it could eat: the stores in the nest, outside sugar it has found.</summary>
+    public readonly FoodSense Meal => Underground ? SugarPile : Food.Kind == FoodKind.Sugar ? Food : default;
+    /// <summary>The nearest hungry larva nobody else is seeing to, and a hungry queen with what she needs and could be brought. Id 0: none.</summary>
+    public FoodSense Larva, Queen;
 
     /// <summary>In the nest, where the queen is smelled.</summary>
     public readonly bool AtHome => Underground && Scents[(int)FieldId.BroodQueen].Level > 0.1f;
 
-    public static Senses Of(in Ant a, Enclosure e, SpatialHash ants, IReadOnlyList<FoodItem>? food = null, IReadOnlyDictionary<long, int>? claims = null)
+    public static Senses Of(in Ant a, Enclosure e, SpatialHash ants, Surroundings? around = null)
     {
         var s = new Senses();
         ulong reach = e.Reachable((int)a.X, (int)a.Y);
@@ -78,23 +94,66 @@ public struct Senses
         s.Underground = e.MaterialAt(x, y) == Material.Dug;
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) s.SoilNear |= e.MaterialAt(x + dx, y + dy) == Material.Soil;
-        if (food != null)
-            foreach (var f in food)
+        if (around == null) return s;
+
+        bool chosen = false;
+        foreach (var f in around.Food)
+        {
+            if (f.Enclosure != a.Enclosure) continue;
+            float fx = f.X - a.X, fy = f.Y - a.Y, far = MathF.Sqrt(fx * fx + fy * fy);
+            if (f.Stored)
             {
-                if (f.Enclosure != a.Enclosure) continue;
-                float fx = f.X - a.X, fy = f.Y - a.Y, far = MathF.Sqrt(fx * fx + fy * fy);
-                if (f.Stored)
-                {
-                    s.PileNear |= far <= PileReach && a.Carries == (f.Kind == FoodKind.Sugar ? Load.Sugar : Load.Protein);
-                    continue;
-                }
-                if (far > FoodReach) continue;
-                if (f.Id == a.Target) { s.Food = new(f.Id, f.X, f.Y, far); break; }     // it sticks to its choice
-                if (s.Food.Id != 0 && far >= s.Food.Distance) continue;
-                if (claims != null && claims.GetValueOrDefault(f.Id) >= Math.Min(f.Loads, FoodItem.Places)) continue;
-                s.Food = new(f.Id, f.X, f.Y, far);
+                s.PileNear |= far <= PileReach && a.Carries == (f.Kind == FoodKind.Sugar ? Load.Sugar : Load.Protein);
+                if (!s.Underground || far > NestReach || !OnFoot(a, e, f.X, f.Y, ref far)) continue;
+                ref var pile = ref f.Kind == FoodKind.Sugar ? ref s.SugarPile : ref s.ProteinPile;
+                if (f.Kind == FoodKind.Sugar) s.SugarStored += f.Loads; else s.ProteinStored += f.Loads;
+                if (pile.Id == 0 || far < pile.Distance) pile = new(f.Id, f.X, f.Y, far, f.Kind);
+                continue;
             }
+            if (far > FoodReach || chosen || !OnFoot(a, e, f.X, f.Y, ref far) || far > 2 * FoodReach) continue;
+            if (f.Id == a.Target) { s.Food = new(f.Id, f.X, f.Y, far, f.Kind); chosen = true; continue; }     // it sticks to its choice
+            if (s.Food.Id != 0 && far >= s.Food.Distance) continue;
+            if (around.Claims.GetValueOrDefault(f.Id) >= Math.Min(f.Loads, FoodItem.Places)) continue;
+            s.Food = new(f.Id, f.X, f.Y, far, f.Kind);
+        }
+        s.Food = Way(a, e, s.Food, reach);
+        s.SugarPile = Way(a, e, s.SugarPile, reach);
+        s.ProteinPile = Way(a, e, s.ProteinPile, reach);
+        if (!s.Underground || a.Caste is Caste.Soldier or Caste.Queen) return s;
+        foreach (var (id, enclosure, bx, by) in around.HungryLarvae)
+        {
+            float far = MathF.Sqrt((bx - a.X) * (bx - a.X) + (by - a.Y) * (by - a.Y));
+            if (enclosure != a.Enclosure || far > NestReach || (id != a.Tends && s.Larva.Id != 0 && far >= s.Larva.Distance) || !OnFoot(a, e, bx, by, ref far)) continue;
+            if (id == a.Tends) { s.Larva = new(id, bx, by, far); break; }
+            if ((s.Larva.Id == 0 || far < s.Larva.Distance) && around.Tended.GetValueOrDefault(id) == 0) s.Larva = new(id, bx, by, far);
+        }
+        foreach (var (id, enclosure, qx, qy, needs) in around.HungryQueens)
+        {
+            float far = MathF.Sqrt((qx - a.X) * (qx - a.X) + (qy - a.Y) * (qy - a.Y));
+            if (enclosure != a.Enclosure || far > NestReach || (a.Tends != -id && around.Tended.GetValueOrDefault(-id) >= 3) || !OnFoot(a, e, qx, qy, ref far)) continue;
+            // only what it has or could fetch: lacking one thing must not keep her from the other
+            if (a.Carries is Load.SugarBite or Load.ProteinBite ? needs == FoodKind.Sugar != (a.Carries == Load.SugarBite) : (needs == FoodKind.Sugar ? s.SugarPile : s.ProteinPile).Id == 0) continue;
+            s.Queen = new(id, qx, qy, far, needs);
+            break;
+        }
+        s.Larva = Way(a, e, s.Larva, reach);
+        s.Queen = Way(a, e, s.Queen, reach);
         return s;
+    }
+
+    /// <summary>Whether there is a way there on foot; if so <paramref name="far"/> becomes how long it is, when that is more.</summary>
+    static bool OnFoot(in Ant a, Enclosure e, float x, float y, ref float far)
+    {
+        int steps = e.Ways.Steps((int)a.X, (int)a.Y, (int)x, (int)y);
+        if (steps > 1) far = MathF.Max(far, steps);
+        return steps >= 0;
+    }
+
+    static FoodSense Way(in Ant a, Enclosure e, in FoodSense to, ulong reach)
+    {
+        if (to.Id == 0) return to;
+        var (x, y) = e.Ways.Next(a.X, a.Y, to.X, to.Y, reach);
+        return to with { NextX = x, NextY = y };
     }
 
     /// <summary>

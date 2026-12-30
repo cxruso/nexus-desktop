@@ -1,0 +1,80 @@
+using NexusDesktop.Colony.World;
+
+namespace NexusDesktop.Colony.Agents;
+
+/// <summary>
+/// The numbers of life, in hours of colony time at pace 1. Together they decide how big a colony can get: births per hour
+/// times how long a worker lives, as far as the food goes.
+/// </summary>
+public static class Life
+{
+    // from egg to ant about two and a half hours, if it is warm and the larva is fed
+    public const double EggHours = 0.7, LarvaHours = 1, PupaHours = 0.8;
+    /// <summary>A full larva is empty after this. It then stops growing and waits, and is dead after <see cref="StarvesAfter"/>.</summary>
+    public const double LarvaFullHours = 0.7, StarvesAfter = 4;
+    /// <summary>A full ant is empty after this: resting, walking, and the queen.</summary>
+    public const double RestingHours = 12, WalkingHours = 4, QueenHours = 8;
+    /// <summary>An empty ant dies after this, and a fed one recovers in it.</summary>
+    public const double WeakeningHours = 1.5;
+    /// <summary>What a queen lays when she wants for nothing.</summary>
+    public const double EggsPerHour = 36;
+    /// <summary>A dead ant is gone after this.</summary>
+    public const double CorpseHours = 1;
+
+    /// <summary>A load is this many bites. One bite nearly fills an ant, half fills a larva, or is the protein of two eggs.</summary>
+    public const int BitesPerLoad = 10;
+    public const float BiteFillsAnt = 0.6f, BiteFillsLarva = 0.5f, BiteFillsQueen = 0.3f, BiteProtein = 0.1f, EggProtein = 0.05f;
+
+    /// <summary>Below this an ant wants to eat: 0.3 to 0.45, each its own.</summary>
+    public static float HungryBelow(in Ant a) => 0.3f + 0.15f * a.Eagerness;
+    /// <summary>Below this a larva is fed, and the queen of either kind.</summary>
+    public const float LarvaHungryBelow = 0.55f, QueenHungryBelow = 0.75f;
+
+    public static double Lifespan(Caste c) => c switch { Caste.Queen => 1_500, Caste.Major => 38, Caste.Soldier => 34, _ => 30 };
+
+    /// <summary>How fast brood grows at a temperature: best at 26 °C, not at all below 12 and above 38.</summary>
+    public static float Warmth(float celsius) => Math.Clamp(1 - (celsius < 26 ? (26 - celsius) / 14 : (celsius - 26) / 12), 0, 1);
+}
+
+/// <summary>The numbers are in saved colonies: only ever add at the end.</summary>
+public enum Stage : byte { Egg = 0, Larva = 1, Pupa = 2 }
+
+/// <summary>An ant to be.</summary>
+public struct Brood
+{
+    public long Id;
+    public int Enclosure;
+    public float X, Y;
+    public Stage Stage;
+    /// <summary>What it will be.</summary>
+    public Caste Caste;
+    /// <summary>0..1 through its stage.</summary>
+    public double Grown;
+    /// <summary>0..1, larvae only.</summary>
+    public float Fed;
+    /// <summary>Hours it has gone hungry, too cold, too hot or too dry.</summary>
+    public double Suffers;
+
+    public readonly bool Hungry => Stage == Stage.Larva && Fed < Life.LarvaHungryBelow;
+}
+
+/// <summary>A dead ant, there for a while.</summary>
+public struct Corpse
+{
+    public long AntId;
+    public int Enclosure;
+    public float X, Y;
+    public Caste Caste;
+    public double Hours;
+}
+
+/// <summary>What has happened in a colony so far.</summary>
+public record struct Tally(long EggsLaid, long Born, long DiedOld, long Starved, long BroodLost);
+
+/// <summary>What a terrarium gives by itself, in loads per hour at pace 1: nectar on the leaves, now and then a small insect.</summary>
+public readonly record struct Nature(float Nectar, float Insects)
+{
+    /// <summary>Enough for a colony of about two hundred.</summary>
+    public static readonly Nature Default = new(7, 4);
+    public bool IsValid => Nectar is >= 0 and <= 1_000 && Insects is >= 0 and <= 1_000;
+}

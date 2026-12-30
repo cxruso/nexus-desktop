@@ -21,5 +21,11 @@ public sealed record AddFood(int Enclosure, float X, float Y, FoodKind Kind, int
 
 public sealed record AddAnts(int Enclosure, float X, float Y, Caste Caste, int Count) : ColonyCommand;
 
+/// <summary>How fast life goes: 1 is normal, 0 stops it, see <see cref="ColonySim.Pace"/>.</summary>
+public sealed record SetPace(float Pace) : ColonyCommand;
+
+/// <summary>What an enclosure gives by itself.</summary>
+public sealed record SetNature(int Enclosure, Nature Nature) : ColonyCommand;
+
 /// <summary>A command and the tick it was applied in.</summary>
 public readonly record struct LoggedCommand(long Tick, ColonyCommand Command);

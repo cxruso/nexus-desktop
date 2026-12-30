@@ -49,6 +49,13 @@ public static class Motor
         a.WantHeading = Wrap(a.WantHeading + Math.Clamp(keenness, 0, 1) * Between(a.WantHeading, direction));
     }
 
+    /// <summary>To something it smells, round what is in between.</summary>
+    public static void GoTo(ref Ant a, in FoodSense to)
+    {
+        GoTo(ref a, to.NextX, to.NextY);
+        if (to.Distance > 2) a.WantSpeed = TopSpeed(a.Caste);
+    }
+
     /// <summary>Straight to a point it can sense, slowing down on arrival. It gets round small things, not out of a maze.</summary>
     public static void GoTo(ref Ant a, float x, float y)
     {

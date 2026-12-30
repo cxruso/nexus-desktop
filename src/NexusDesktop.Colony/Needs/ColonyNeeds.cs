@@ -35,7 +35,7 @@ public static class ColonyNeeds
     public static readonly IReadOnlyList<NeedEntry> All = new NeedEntry[]
     {
         new(ColonyNeed.HungryBrood, "larvae smell hungrier the longer they wait", "ants in brood chambers",
-            new FieldId[0], new[] { AntInput.HungryBroodNearby }, NeedStatus.Idea),
+            new FieldId[0], new[] { AntInput.HungryBroodNearby }, NeedStatus.Implemented),
         new(ColonyNeed.ColonyShortOfFood, "nestmates beg, and a forager's load is taken at once", "foragers and nest workers",
             new FieldId[0], new[] { AntInput.UnloadSpeed }, NeedStatus.Idea),
         new(ColonyNeed.FoodSourceFound, "the smell of the food, and a trail, stronger the more is left", "anyone near it or crossing the trail",
