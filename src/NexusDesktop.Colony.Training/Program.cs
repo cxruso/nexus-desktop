@@ -90,14 +90,18 @@ static void Report(Progress p)
 static void Grow(Progress p, string folder)
 {
     Directory.CreateDirectory(folder);
+    // kinds from an earlier run that have no colony any more
+    var kept = p.Archive.All.Select(c => c.Kind.FileName).ToHashSet();
+    foreach (var kind in Kind.All.Where(k => !kept.Contains(k.FileName))) File.Delete(Path.Combine(folder, kind.FileName + ".nxcl"));
     Parallel.ForEach(p.Archive.All.ToList(), c =>
     {
         var s = Trial.Young(c.Temperament, 1, 20);
         s.Run(30L * 3600 / 20 * 20);
         s.Enqueue(new NexusDesktop.Colony.SetPace(10));
         s.Step();
-        new ColonyStore(Path.Combine(folder, c.Kind.FileName + ".nxcl")).Save(s);
+        using var to = File.Create(Path.Combine(folder, c.Kind.FileName + ".nxcl"));
+        ColonyFormat.Write(s, to);
     });
     Console.WriteLine();
-    Console.WriteLine($"A colony of each kind is in {Path.GetFullPath(folder)}. Open one with the viewer: --file \"<that file>\"");
+    Console.WriteLine($"A colony of each kind is in {Path.GetFullPath(folder)}. Watch them with the viewer: --folder \"{Path.GetFullPath(folder)}\"");
 }

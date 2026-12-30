@@ -32,7 +32,11 @@ public readonly record struct Kind(int Outside, int Individual, int Digs)
 {
     public static readonly double[] OutsideFrom = [0.08, 0.13], IndividualFrom = [0.47], DigsFrom = [3];
 
-    public static int Count => (OutsideFrom.Length + 1) * (IndividualFrom.Length + 1) * (DigsFrom.Length + 1);
+    public static IEnumerable<Kind> All =>
+        from o in Enumerable.Range(0, OutsideFrom.Length + 1) from i in Enumerable.Range(0, IndividualFrom.Length + 1) from d in Enumerable.Range(0, DigsFrom.Length + 1)
+        select new Kind(o, i, d);
+
+    public static int Count => All.Count();
 
     public static Kind Of(TrialResult r) => new(Step(r.Outside, OutsideFrom), Step(r.Individual, IndividualFrom), Step(r.Dug, DigsFrom));
 
