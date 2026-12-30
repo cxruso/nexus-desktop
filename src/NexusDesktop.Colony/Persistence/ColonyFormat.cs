@@ -14,7 +14,7 @@ namespace NexusDesktop.Colony.Persistence;
 /// </summary>
 public static class ColonyFormat
 {
-    public const int Version = 8;
+    public const int Version = 9;
     const int Oldest = 6;
     static readonly byte[] Magic = "NXCL"u8.ToArray();
 
@@ -80,7 +80,7 @@ public static class ColonyFormat
             w.Write(a.Eagerness); w.Write((byte)a.Carries); w.Write(a.HomeMark); w.Write(a.FoodMark);
             w.Write(a.Target); w.Write(a.TargetTick); w.Write(a.BusyUntil); w.Write(a.IgnoresUntil);
             w.Write(a.HomeX); w.Write(a.HomeY); w.Write(a.Best); w.Write(a.BestTick); w.Write(a.DetourUntil); w.Write(a.StirsUntil); w.Write(a.Scouts); w.Write(a.FoundMark);
-            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil); w.Write(a.NoDigUntil); w.Write(a.DigDone);
+            w.Write(a.AgeHours); w.Write(a.LifeHours); w.Write(a.Energy); w.Write(a.Health); w.Write(a.Protein); w.Write(a.EggReady); w.Write(a.Tends); w.Write(a.NoMealUntil); w.Write(a.Water); w.Write(a.Sips); w.Write(a.NoWaterUntil); w.Write(a.NoDigUntil); w.Write(a.DigDone); w.Write(a.Fetches);
             Write(w, a.Rng);
         }
 
@@ -96,10 +96,10 @@ public static class ColonyFormat
         w.Write(sim.Brood.Length);
         foreach (ref readonly var b in sim.Brood)
         {
-            w.Write(b.Id); w.Write(b.Enclosure); w.Write(b.X); w.Write(b.Y); w.Write((byte)b.Stage); w.Write((byte)b.Caste); w.Write(b.Grown); w.Write(b.Fed); w.Write(b.Water); w.Write(b.Suffers);
+            w.Write(b.Id); w.Write(b.Enclosure); w.Write(b.X); w.Write(b.Y); w.Write((byte)b.Stage); w.Write((byte)b.Caste); w.Write(b.Grown); w.Write(b.Fed); w.Write(b.Water); w.Write(b.Suffers); w.Write(b.CarriedBy);
         }
         w.Write(sim.Corpses.Count);
-        foreach (var c in sim.Corpses) { w.Write(c.AntId); w.Write(c.Enclosure); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Caste); w.Write(c.Hours); }
+        foreach (var c in sim.Corpses) { w.Write(c.AntId); w.Write(c.Enclosure); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Caste); w.Write(c.Hours); w.Write(c.CarriedBy); }
         w.Write(sim.Nature.Count);
         foreach (var (id, n) in sim.Nature) { w.Write(id); w.Write(n.Nectar); w.Write(n.Insects); }
         w.Write(sim.NextDishId); w.Write(sim.Dishes.Count);
@@ -161,6 +161,7 @@ public static class ColonyFormat
             a.Water = 1;
             if (version >= 7) { a.Water = r.ReadSingle(); a.Sips = r.ReadByte(); a.NoWaterUntil = r.ReadInt64(); }
             if (version >= 8) { a.NoDigUntil = r.ReadInt64(); a.DigDone = r.ReadInt64(); }
+            if (version >= 9) a.Fetches = r.ReadInt64();
             a.Rng = Rng.Restore(r.ReadUInt64(), r.ReadUInt64());
             Check(a.Id > last && a.Id < nextAnt && Enum.IsDefined(a.Caste) && float.IsFinite(a.Heading) && float.IsFinite(a.Speed)
                 && float.IsFinite(a.WantHeading) && float.IsFinite(a.WantSpeed) && Enum.IsDefined(a.Behaviour)
@@ -194,7 +195,7 @@ public static class ColonyFormat
         foreach (ref var b in brood.AsSpan())
         {
             b.Id = r.ReadInt64(); b.Enclosure = r.ReadInt32(); b.X = r.ReadSingle(); b.Y = r.ReadSingle(); b.Stage = (Stage)r.ReadByte(); b.Caste = (Caste)r.ReadByte();
-            b.Grown = r.ReadDouble(); b.Fed = r.ReadSingle(); b.Water = version >= 7 ? r.ReadSingle() : 1; b.Suffers = r.ReadDouble();
+            b.Grown = r.ReadDouble(); b.Fed = r.ReadSingle(); b.Water = version >= 7 ? r.ReadSingle() : 1; b.Suffers = r.ReadDouble(); b.CarriedBy = version >= 9 ? r.ReadInt64() : 0;
             Check(b.Id > last && b.Id < nextBrood && Enum.IsDefined(b.Stage) && Enum.IsDefined(b.Caste) && b.Grown is >= 0 and <= 1 && b.Fed is >= 0 and <= 1 && b.Water is >= 0 and <= 1 && b.Suffers is >= 0 and <= 1e6
                 && Fits(b.Enclosure, b.X, b.Y), "impossible brood");
             last = b.Id;
@@ -202,7 +203,7 @@ public static class ColonyFormat
         var corpses = new Corpse[Count(r, ColonySim.MaxCorpses, "dead ants")];
         foreach (ref var c in corpses.AsSpan())
         {
-            c.AntId = r.ReadInt64(); c.Enclosure = r.ReadInt32(); c.X = r.ReadSingle(); c.Y = r.ReadSingle(); c.Caste = (Caste)r.ReadByte(); c.Hours = r.ReadDouble();
+            c.AntId = r.ReadInt64(); c.Enclosure = r.ReadInt32(); c.X = r.ReadSingle(); c.Y = r.ReadSingle(); c.Caste = (Caste)r.ReadByte(); c.Hours = r.ReadDouble(); c.CarriedBy = version >= 9 ? r.ReadInt64() : 0;
             Check(Enum.IsDefined(c.Caste) && c.Hours is >= 0 and <= 1e6 && Fits(c.Enclosure, c.X, c.Y), "an impossible dead ant");
         }
         var nature = new Dictionary<int, Nature>();

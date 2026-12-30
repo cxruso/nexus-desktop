@@ -84,7 +84,7 @@ public class WaterTests
         s.Journal = journal;
         RunHours(s, 45);
         Assert.True(s.Tally.DiedOfThirst > 0, $"{s.Tally}");
-        Assert.True(Enumerable.Range(1, 400).Any(id => journal.Of(id) is { Count: > 0 } j && j[^1].Thought.Reason == Reason.DiedOfThirst));
+        Assert.Contains(Enumerable.Range(1, 400), id => journal.Of(id) is { Count: > 0 } j && j[^1].Thought.Reason == Reason.DiedOfThirst);
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public class WaterTests
         Assert.Equal(y + 4, s.Dishes[0].Y);
         s.Enqueue(new RemoveDish(1));
         s.Step();
-        Assert.Equal(0, s.Dishes.Count);
+        Assert.Empty(s.Dishes);
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public class WaterTests
     {
         var s = Headquarters(5, 20);
         for (int i = 0; i < 2_000 && !s.Ants.ToArray().Any(a => a.Carries == Load.Water); i++) s.Run(100);
-        Assert.True(s.Ants.ToArray().Any(a => a.Carries == Load.Water));
+        Assert.Contains(s.Ants.ToArray(), a => a.Carries == Load.Water);
         var m = new MemoryStream();
         ColonyFormat.Write(s, m);
         var again = ColonyFormat.Read(new MemoryStream(m.ToArray()));

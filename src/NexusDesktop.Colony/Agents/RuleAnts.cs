@@ -3,7 +3,7 @@ using NexusDesktop.Colony.World;
 namespace NexusDesktop.Colony.Agents;
 
 /// <summary>What an ant wants to do with its jaws. The world decides whether it can.</summary>
-public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack, Draw, GiveSip, PutWaterDown, Dig, DropSoil }
+public enum AntAct { None, Claim, Cut, Store, Eat, TakeSugar, TakeProtein, Feed, PutBack, Draw, GiveSip, PutWaterDown, Dig, DropSoil, PickUp, LayDown }
 
 /// <summary>
 /// The hand-written ants: they decide by simple rules, from what they sense and nothing else. They show that the world
@@ -31,6 +31,8 @@ public static class RuleAnts
         if (a.Carries is Load.SugarBite or Load.ProteinBite) return Tend(ref a, s, tick);
         if (a.Carries == Load.Water) return BringWater(ref a, s, tick);
         if (a.Carries == Load.Soil) return CarrySoil(ref a, s, tick);
+        if (a.Carries == Load.Corpse) return CarryDead(ref a, s, tick);
+        if (a.Carries == Load.Brood) return CarryBrood(ref a, s, tick);
         if (a.Carries != Load.None)
         {
             Start(ref a, Behaviour.Forage, tick);
@@ -54,6 +56,7 @@ public static class RuleAnts
             if (a.Behaviour is Behaviour.Tend) return care;
         }
 
+        if (Tidies(ref a, s, tick, out var tidy)) return tidy;
         if (a.Behaviour is Behaviour.Dig || (a.Behaviour is Behaviour.Rest && WantsToDig(ref a, s, tick))) return Dig(ref a, s, tick);
 
         if (a.Behaviour != Behaviour.Rest && s.Food.Id != 0 && trusts)
@@ -261,6 +264,79 @@ public static class RuleAnts
         Because(ref a, Reason.PutsWaterDown);
         return AntAct.PutWaterDown;
     }
+
+    /// <summary>The chance per decision that a resting ant sees to a dead nestmate, or to brood in the wrong place.</summary>
+    const float ClearsUp = 0.006f, Moves = 0.004f;
+
+    /// <summary>Takes the dead out, the older the more readily, and brood to where it belongs, the younger the more readily.</summary>
+    static bool Tidies(ref Ant a, in Senses s, long tick, out AntAct act)
+    {
+        act = AntAct.None;
+        bool dead = a.Behaviour == Behaviour.ClearDead, brood = a.Behaviour == Behaviour.MoveBrood;
+        if (a.Behaviour == Behaviour.Rest)
+        {
+            dead = s.Dead.Id != 0 && a.Rng.NextFloat() < ClearsUp * (0.2f + 1.2f * a.AgeShare);
+            brood = !dead && s.Stray.Id != 0 && a.Rng.NextFloat() < Moves * (1.2f - a.AgeShare);
+        }
+        if (!dead && !brood) return false;
+        Start(ref a, dead ? Behaviour.ClearDead : Behaviour.MoveBrood, tick);
+        var it = dead ? s.Dead : s.Stray;
+        if (it.Id == 0 || tick - a.BehaviourTick > 40 * Second)
+        {
+            // somebody else has it, or it can't get there
+            a.Fetches = 0;
+            Start(ref a, Behaviour.Rest, tick);
+            return false;
+        }
+        a.Fetches = dead ? -it.Id : it.Id;
+        Motor.GoTo(ref a, it);
+        Because(ref a, dead ? Reason.GoesToDead : Reason.GoesToBrood, Cue.None, it.Distance);
+        if (it.Distance <= 1.2f) act = AntAct.PickUp;
+        return true;
+    }
+
+    /// <summary>Out by the fresh air and away from the nest, and there it lays it down, rather where others lie already.</summary>
+    static AntAct CarryDead(ref Ant a, in Senses s, long tick)
+    {
+        Start(ref a, Behaviour.ClearDead, tick);
+        Because(ref a, Reason.CarriesDead, s.Underground ? Cue.FreshAir : Cue.AwayFromHome);
+        if (s.Underground)
+        {
+            Motor.Follow(ref a, s.Air, 0.85f);
+            a.BehaviourTick = tick;
+            return AntAct.None;
+        }
+        Motor.Follow(ref a, s.Scents[(int)FieldId.Home], 0.25f, away: true);
+        long outside = tick - a.BehaviourTick;
+        // not by the water
+        return outside > 5 * Second && s.Water.Id == 0 && (a.Rng.NextFloat() < (s.DeadHere ? 0.3f : 0.02f) || outside > 25 * Second) ? AntAct.LayDown : AntAct.None;
+    }
+
+    /// <summary>
+    /// Eggs and larvae to the queen, where they are fed. Pupae need nothing but quiet: away from her, not into the light,
+    /// and there into a chamber, rather one with other pupae.
+    /// </summary>
+    static AntAct CarryBrood(ref Ant a, in Senses s, long tick)
+    {
+        Start(ref a, Behaviour.MoveBrood, tick);
+        float queen = s.Scents[(int)FieldId.BroodQueen].Level;
+        long since = tick - a.BehaviourTick;
+        if (s.Holds != Stage.Pupa || since > 75 * Second)
+        {
+            // also a pupa for which it has found no better place
+            Because(ref a, Reason.CarriesBroodHome, GoHome(ref a, s, 0.85f, tick), (int)s.Holds);
+            return queen > 0.85f || (since > 150 * Second && s.Underground) ? AntAct.LayDown : AntAct.None;
+        }
+        Because(ref a, Reason.CarriesPupa);
+        if (!s.Underground || s.Light > 0.01f) Motor.Follow(ref a, s.Air, 0.8f, away: true);
+        else if (queen > QuietBelow) Motor.Follow(ref a, s.Scents[(int)FieldId.BroodQueen], 0.45f, away: true);
+        else Motor.Explore(ref a, 0.7f);
+        bool quiet = s.Underground && queen < QuietBelow && s.Light < 0.01f && s.Room > 0.6f;
+        return quiet && a.Rng.NextFloat() < (s.PupaeHere ? 0.3f : 0.03f) ? AntAct.LayDown : AntAct.None;
+    }
+
+    /// <summary>Where the queen smells less than this, it is not her chamber any more.</summary>
+    const float QuietBelow = 0.1f;
 
     /// <summary>The chance per decision to begin digging where it is packed, and to join in where others do.</summary>
     const float Begins = 0.0002f, JoinsIn = 0.002f;

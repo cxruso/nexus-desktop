@@ -105,6 +105,7 @@ public sealed partial class ColonySim
         DropFood();
         DropDishes();
         BuryTheDead();
+        CarryAlong();
 
         Tick++;
         if (Tick % ColonyClock.TicksPerSecond == 0) StepLife();
@@ -127,6 +128,9 @@ public sealed partial class ColonySim
     {
         int at = a.Target == 0 ? -1 : FindFood(a.Target);
         if (act != AntAct.Dig) a.DigDone = 0;
+        // what it carried is not there any more: the dead crumble, a pupa becomes an ant
+        if (a.Carries is Load.Corpse or Load.Brood && !IsHeld(a)) { a.Carries = Load.None; a.Fetches = 0; }
+        if (a.Fetches != 0 && a.Carries == Load.None && a.Behaviour is not (Behaviour.ClearDead or Behaviour.MoveBrood)) a.Fetches = 0;
         if (at < 0 || a.Carries != Load.None || senses.Food.Id != a.Target || a.Behaviour is Behaviour.Eat) { a.Target = 0; a.BusyUntil = 0; }
 
         if (act == AntAct.Claim && a.Target == 0 && a.Carries == Load.None && senses.Food.Id != 0 && FindFood(senses.Food.Id) is >= 0 and var wanted)
@@ -220,7 +224,7 @@ public sealed partial class ColonySim
         {
             foreach (ref readonly var other in Ants) if (other.Enclosure == e.Id && (int)other.X == x && (int)other.Y == y) return;
             foreach (var f in _food) if (f.Enclosure == e.Id && MathF.Abs(f.X - x) < 2 && MathF.Abs(f.Y - y) < 3) return;
-            foreach (var c in _corpses) if (c.Enclosure == e.Id && (int)c.X == x && (int)c.Y == y) return;
+            foreach (var c in _corpses) if (c.Enclosure == e.Id && MathF.Abs(c.X - x) < 2 && MathF.Abs(c.Y - y) < 3) return;
             foreach (ref readonly var b in Brood) if (b.Enclosure == e.Id && (int)b.X == x && (int)b.Y == y) return;
             e.SetMaterial(x, y, Material.Soil);
         }

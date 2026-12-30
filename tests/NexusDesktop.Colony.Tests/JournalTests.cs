@@ -51,10 +51,10 @@ public class JournalTests
                 var r = a.Thought.Reason;
                 Assert.NotEqual(Reason.None, r);
                 if (r is Reason.CarriesHome or Reason.LooksForPile) Assert.NotEqual(Load.None, a.Carries);
-                if (r is Reason.Rests or Reason.HeadsHome) Assert.Equal(a.Behaviour, Behaviour.Rest);
-                if (r == Reason.FollowsTrail) Assert.Equal(a.Behaviour, Behaviour.FollowTrail);
+                if (r is Reason.Rests or Reason.HeadsHome) Assert.Equal(Behaviour.Rest, a.Behaviour);
+                if (r == Reason.FollowsTrail) Assert.Equal(Behaviour.FollowTrail, a.Behaviour);
                 if (r == Reason.Scouts) Assert.True(a.Scouts);
-                if (r is Reason.QueenStays or Reason.QueenShifts) Assert.Equal(a.Caste, Caste.Queen);
+                if (r is Reason.QueenStays or Reason.QueenShifts) Assert.Equal(Caste.Queen, a.Caste);
             }
         }
     }
@@ -66,9 +66,9 @@ public class JournalTests
         var s = Colony(journal);
         s.Run(16_000);
         var stories = s.Ants.ToArray().Select(a => string.Join(" ", journal.Of(a.Id).Select(e => e.Thought.Reason))).ToList();
-        Assert.True(stories.Any(x => x.Contains("PicksUpTrail FollowsTrail GoesToFood CutsFood CarriesHome LooksForPile StoresAndGoesBack FollowsTrail")));
-        Assert.True(stories.Any(x => x.Contains("TrailEnds SearchesAround FindsNothing HeadsHome")));
-        Assert.True(stories.Any(x => x.Contains("SetsOutToScout LeavesNest")));
+        Assert.Contains(stories, x => x.Contains("PicksUpTrail FollowsTrail GoesToFood CutsFood CarriesHome LooksForPile StoresAndGoesBack FollowsTrail"));
+        Assert.Contains(stories, x => x.Contains("TrailEnds SearchesAround FindsNothing HeadsHome"));
+        Assert.Contains(stories, x => x.Contains("SetsOutToScout LeavesNest"));
     }
 
     [Fact]

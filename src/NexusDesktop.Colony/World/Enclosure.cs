@@ -321,6 +321,14 @@ public sealed class Enclosure
         return far < 1 ? (0, 0) : (sx / far, sy / far);
     }
 
+    /// <summary>0..1: how much room there is around a cell, of the 49 closest. A tunnel is about 0.4, the middle of a chamber 1.</summary>
+    internal float Room(int x, int y)
+    {
+        int n = 0;
+        for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) if (MaterialAt(x + dx, y + dy) == Material.Dug) n++;
+        return n / 49f;
+    }
+
     internal int OpenBeside(int x, int y)
     {
         int n = 0;

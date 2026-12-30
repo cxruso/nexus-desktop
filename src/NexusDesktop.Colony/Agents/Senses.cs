@@ -72,6 +72,17 @@ public struct Senses
     public FoodSense Thirsty;
     /// <summary>Soil next to it that it would dig, only felt by an ant that is out to dig: a cell; X 0 when there is none.</summary>
     public (int X, int Y) DigSpot;
+    /// <summary>A dead nestmate in the nest; its id is the ant's.</summary>
+    public FoodSense Dead;
+    /// <summary>Outside: others that were laid down here.</summary>
+    public bool DeadHere;
+    /// <summary>Brood that is not where it should be, see <see cref="Surroundings.Misplaced"/>; what it is while the ant carries it.</summary>
+    public FoodSense Stray;
+    public Stage Holds;
+    /// <summary>Pupae lie close by.</summary>
+    public bool PupaeHere;
+    /// <summary>0..1, see <see cref="Enclosure.Room"/>; only felt by an ant with brood.</summary>
+    public float Room;
     /// <summary>0..1: how many of the ants around it are thirsty; 1 if the queen is, or five larvae.</summary>
     public float ThirstNear;
 
@@ -104,6 +115,7 @@ public struct Senses
             for (int dx = -1; dx <= 1; dx++) s.SoilNear |= e.MaterialAt(x + dx, y + dy) == Material.Soil;
         if (around == null) return s;
         if (a.Behaviour == Behaviour.Dig && a.Carries == Load.None && s.Underground && s.SoilNear) s.DigSpot = FeelForSoil(a, e, s, around);
+        NoticeDeadAndBrood(ref s, a, e, around, reach);
         if (around.Thirsty.Count > 0 && s.AntsNear > 0)
         {
             int dry = 0;
@@ -179,6 +191,42 @@ public struct Senses
         s.Larva = Way(a, e, s.Larva, reach);
         s.Queen = Way(a, e, s.Queen, reach);
         return s;
+    }
+
+    static void NoticeDeadAndBrood(ref Senses s, in Ant a, Enclosure e, Surroundings around, ulong reach)
+    {
+        if (a.Caste is not (Caste.Worker or Caste.Major)) return;
+        if (a.Carries == Load.Corpse)
+        {
+            if (!s.Underground) foreach (var d in around.Dead) s.DeadHere |= d.Enclosure == a.Enclosure && !d.InNest && MathF.Abs(d.X - a.X) < 5 && MathF.Abs(d.Y - a.Y) < 5;
+            return;
+        }
+        if (a.Carries == Load.Brood)
+        {
+            s.Holds = around.Held.GetValueOrDefault(a.Id);
+            s.Room = e.Room((int)a.X, (int)a.Y);
+            if (s.Holds == Stage.Pupa) foreach (var p in around.Pupae) s.PupaeHere |= p.Enclosure == a.Enclosure && MathF.Abs(p.X - a.X) < 4 && MathF.Abs(p.Y - a.Y) < 4;
+            return;
+        }
+        // only who has nothing to do looks about for them, and who is already on its way
+        if (!s.Underground || a.Carries != Load.None || a.Behaviour is not (Behaviour.Rest or Behaviour.ClearDead or Behaviour.MoveBrood)) return;
+        if (a.Behaviour != Behaviour.MoveBrood)
+            foreach (var d in around.Dead)
+                if (d.InNest) Nearest(ref s.Dead, a, e, around, d.Id, -d.Id, d.Enclosure, d.X, d.Y);
+        if (a.Behaviour != Behaviour.ClearDead)
+            foreach (var b in around.Misplaced) Nearest(ref s.Stray, a, e, around, b.Id, b.Id, b.Enclosure, b.X, b.Y);
+        s.Dead = Way(a, e, s.Dead, reach);
+        s.Stray = Way(a, e, s.Stray, reach);
+    }
+
+    /// <summary>The nearest that nobody else goes for, or the one it goes for itself.</summary>
+    static void Nearest(ref FoodSense best, in Ant a, Enclosure e, Surroundings around, long id, long key, int enclosure, float x, float y)
+    {
+        float far = MathF.Sqrt((x - a.X) * (x - a.X) + (y - a.Y) * (y - a.Y));
+        bool mine = a.Fetches == key;
+        if (enclosure != a.Enclosure || far > NestReach || (best.Id != 0 && !mine && far >= best.Distance) || (!mine && around.Fetched.Contains(key))) return;
+        if (a.Fetches != 0 && !mine) return;
+        if (OnFoot(a, e, x, y, ref far)) best = new(id, x, y, far);
     }
 
     /// <summary>The soil beside it that carries the tunnel on, and rather what sticks out than a new dent.</summary>

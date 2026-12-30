@@ -27,10 +27,14 @@ public enum Behaviour : byte
     Dig = 8,
     /// <summary>Takes it out and lets go of it some way from the nest.</summary>
     CarrySoil = 9,
+    /// <summary>Takes a dead nestmate out of the nest.</summary>
+    ClearDead = 10,
+    /// <summary>Takes an egg, larva or pupa to where it is better off.</summary>
+    MoveBrood = 11,
 }
 
 /// <summary>What an ant holds in its jaws. The numbers are in saved colonies: only ever add at the end.</summary>
-public enum Load : byte { None = 0, Sugar = 1, Protein = 2, SugarBite = 3, ProteinBite = 4, Water = 5, Soil = 6 }
+public enum Load : byte { None = 0, Sugar = 1, Protein = 2, SugarBite = 3, ProteinBite = 4, Water = 5, Soil = 6, Corpse = 7, Brood = 8 }
 
 /// <summary>
 /// One ant. The network's memory comes with the step that needs it. A struct in one array, so change it in place (ref), never through a copy.
@@ -99,6 +103,8 @@ public struct Ant
     public long NoWaterUntil;
     /// <summary>It found nothing to dig, or has done its share; until then it leaves it to others.</summary>
     public long NoDigUntil;
+    /// <summary>The brood it goes for or carries, or minus the dead ant's id; 0 for none.</summary>
+    public long Fetches;
     /// <summary>When it has loosened the grain it is at; 0 when it isn't at one.</summary>
     public long DigDone;
     public Rng Rng;

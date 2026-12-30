@@ -50,12 +50,18 @@ public sealed partial class ColonySim
         foreach (var f in _food) if (f.Stored) _around.Lying.Add((f.Enclosure, f.X, f.Y));
         foreach (ref readonly var b in Brood)
         {
+            if (b.CarriedBy != 0) { _around.Held[b.CarriedBy] = b.Stage; continue; }
             _around.Lying.Add((b.Enclosure, b.X, b.Y));
+            if (b.Stage == Stage.Pupa) _around.Pupae.Add((b.Enclosure, b.X, b.Y));
+            if (IsMisplaced(b)) _around.Misplaced.Add((b.Id, b.Enclosure, b.X, b.Y));
             if (b.Hungry) _around.HungryLarvae.Add((b.Id, b.Enclosure, b.X, b.Y));
             if (b.Thirsty) _around.Thirsty.Add((-b.Id, b.Enclosure, b.X, b.Y, false));
         }
+        foreach (var c in _corpses)
+            if (c.CarriedBy == 0) _around.Dead.Add((c.AntId, c.Enclosure, c.X, c.Y, FindEnclosure(c.Enclosure)!.MaterialAt((int)c.X, (int)c.Y) == Material.Dug));
         foreach (ref readonly var a in Ants)
         {
+            if (a.Fetches != 0) _around.Fetched.Add(a.Fetches);
             bool dry = a.Water < Life.TakesWaterBelow;
             if (dry) _around.Thirsty.Add((a.Id, a.Enclosure, a.X, a.Y, a.Caste == Caste.Queen));
             _around.Dry.Add((byte)(!dry ? 0 : a.Caste == Caste.Queen ? 100 : 1));
@@ -68,6 +74,84 @@ public sealed partial class ColonySim
             if (sugar) _around.HungryQueens.Add((a.Id, a.Enclosure, a.X, a.Y, FoodKind.Sugar));
             if (protein && a.Protein > a.Energy) _around.HungryQueens.Add((a.Id, a.Enclosure, a.X, a.Y, FoodKind.Protein));
         }
+    }
+
+    /// <summary>
+    /// In the light or outside; an egg or larva away from the queen, who is where they are fed; a pupa in the crowd around her.
+    /// Without a queen there is no right place.
+    /// </summary>
+    bool IsMisplaced(in Brood b)
+    {
+        var e = FindEnclosure(b.Enclosure)!;
+        if (!e.HasAny(FieldId.BroodQueen)) return false;
+        float scent = e.Read(FieldId.BroodQueen, b.X, b.Y), queen = scent / (scent + 1);
+        if (e.LightAt(b.X, b.Y) > 0.02f) return true;
+        return b.Stage == Stage.Pupa ? queen > 0.3f : queen < 0.3f;
+    }
+
+    /// <summary>Whoever carries somebody takes it along; when one of the two is gone, that is over.</summary>
+    void CarryAlong()
+    {
+        for (int i = 0; i < _corpses.Count; i++)
+        {
+            var c = _corpses[i];
+            if (c.CarriedBy == 0) continue;
+            int by = FindAnt(c.CarriedBy);
+            if (by < 0 || _ants[by].Fetches != -c.AntId || _ants[by].Carries != Load.Corpse) c.CarriedBy = 0; else { c.X = _ants[by].X; c.Y = _ants[by].Y; }
+            _corpses[i] = c;
+        }
+        foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
+        {
+            if (b.CarriedBy == 0) continue;
+            int by = FindAnt(b.CarriedBy);
+            if (by < 0 || _ants[by].Fetches != b.Id || _ants[by].Carries != Load.Brood) b.CarriedBy = 0; else { b.X = _ants[by].X; b.Y = _ants[by].Y; }
+        }
+    }
+
+    bool IsHeld(in Ant a)
+    {
+        if (a.Carries == Load.Corpse) { foreach (var c in _corpses) if (c.AntId == -a.Fetches) return c.CarriedBy == a.Id; return false; }
+        foreach (ref readonly var b in Brood) if (b.Id == a.Fetches) return b.CarriedBy == a.Id;
+        return false;
+    }
+
+    /// <summary>By id, in which order they are; -1 if there is none.</summary>
+    int FindAnt(long id)
+    {
+        int low = 0, high = _ants.Count - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) / 2;
+            long there = _ants[middle].Id;
+            if (there == id) return middle;
+            if (there < id) low = middle + 1; else high = middle - 1;
+        }
+        return -1;
+    }
+
+    /// <summary>Takes up the dead ant or the brood it has come for.</summary>
+    void PickUp(ref Ant a)
+    {
+        if (a.Carries != Load.None) return;
+        if (a.Fetches < 0)
+        {
+            long id = -a.Fetches;
+            int i = _corpses.FindIndex(c => c.AntId == id);
+            if (i < 0 || _corpses[i].CarriedBy != 0 || !Near(a, _corpses[i].Enclosure, _corpses[i].X, _corpses[i].Y)) { a.Fetches = 0; return; }
+            _corpses[i] = _corpses[i] with { CarriedBy = a.Id };
+            a.Carries = Load.Corpse;
+        }
+        else
+            foreach (ref var b in CollectionsMarshal.AsSpan(_brood))
+            {
+                if (b.Id != a.Fetches) continue;
+                if (b.CarriedBy != 0 || !Near(a, b.Enclosure, b.X, b.Y)) { a.Fetches = 0; return; }
+                b.CarriedBy = a.Id;
+                a.Carries = Load.Brood;
+                break;
+            }
+        a.FoodMark = 0;
+        a.BehaviourTick = Tick;
     }
 
     /// <summary>Eating, fetching bites and feeding. True when the act was one of those.</summary>
@@ -149,6 +233,14 @@ public sealed partial class ColonySim
                 if (given && --a.Sips == 0) a.Carries = Load.None;
                 return true;
 
+            case AntAct.PickUp:
+                PickUp(ref a);
+                return true;
+
+            case AntAct.LayDown:
+                if (a.Carries is Load.Corpse or Load.Brood) { a.Carries = Load.None; a.Fetches = 0; a.Behaviour = Behaviour.Rest; a.BehaviourTick = Tick; }
+                return true;
+
             case AntAct.PutWaterDown:
                 if (a.Carries == Load.Water) { a.Carries = Load.None; a.Sips = 0; }
                 return true;
@@ -214,9 +306,9 @@ public sealed partial class ColonySim
         {
             ref var b = ref CollectionsMarshal.AsSpan(_brood)[i];
             var e = FindEnclosure(b.Enclosure)!;
-            while (e.IsOpen(b.X, b.Y + 1)) b.Y++;
+            while (b.CarriedBy == 0 && e.IsOpen(b.X, b.Y + 1)) b.Y++;
             float temperature = e.Read(FieldId.Temperature, b.X, b.Y), warmth = Life.Warmth(temperature);
-            bool bad = warmth <= 0 || (b.Stage != Stage.Pupa && e.Read(FieldId.Humidity, b.X, b.Y) < 0.2f);
+            bool bad = warmth <= 0 || (b.Stage != Stage.Pupa && e.Read(FieldId.Humidity, b.X, b.Y) < 0.2f) || e.Read(FieldId.Waste, b.X, b.Y) > Life.Stench;
             if (b.Stage == Stage.Larva) { b.Fed = (float)Math.Max(0, b.Fed - hours / Life.LarvaFullHours); bad |= b.Fed <= 0; }
             b.Suffers = bad ? b.Suffers + hours : 0;
             if (b.Suffers > Life.StarvesAfter) { _brood.RemoveAt(i--); _tally.BroodLost++; continue; }
@@ -240,7 +332,7 @@ public sealed partial class ColonySim
         {
             var c = _corpses[i];
             var e = FindEnclosure(c.Enclosure)!;
-            while (e.IsOpen(c.X, c.Y + 1)) c.Y++;
+            while (c.CarriedBy == 0 && e.IsOpen(c.X, c.Y + 1)) c.Y++;
             c.Hours += hours;
             if (c.Hours > Life.CorpseHours) { _corpses.RemoveAt(i--); continue; }
             _corpses[i] = c;
@@ -327,6 +419,14 @@ public sealed class Surroundings
     /// <summary>Twice if she needs both.</summary>
     public readonly List<(long Id, int Enclosure, float X, float Y, FoodKind Needs)> HungryQueens = new();
 
+    public readonly List<(long Id, int Enclosure, float X, float Y, bool InNest)> Dead = new();
+    /// <summary>Brood that somebody should take elsewhere.</summary>
+    public readonly List<(long Id, int Enclosure, float X, float Y)> Misplaced = new();
+    public readonly List<(int Enclosure, float X, float Y)> Pupae = new();
+    /// <summary>What somebody goes for or carries: brood by its id, the dead by minus theirs.</summary>
+    public readonly HashSet<long> Fetched = new();
+    /// <summary>Per ant that carries brood, of which stage.</summary>
+    public readonly Dictionary<long, Stage> Held = new();
     /// <summary>All brood and stores, for whoever digs.</summary>
     public readonly List<(int Enclosure, float X, float Y)> Lying = new();
 
@@ -337,5 +437,9 @@ public sealed class Surroundings
         return false;
     }
 
-    public void Clear() { Lying.Clear(); Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear(); }
+    public void Clear()
+    {
+        Dead.Clear(); Misplaced.Clear(); Pupae.Clear(); Fetched.Clear(); Held.Clear();
+        Lying.Clear(); Claims.Clear(); Tended.Clear(); HungryLarvae.Clear(); HungryQueens.Clear(); Thirsty.Clear(); Dry.Clear();
+    }
 }

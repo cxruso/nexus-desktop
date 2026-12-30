@@ -17,6 +17,7 @@ public enum Reason : byte
     Rests, HeadsHome, LeavesNest, Scouts, LooksForFood, SearchesAround, FollowsTrail, GoesToFood, CutsFood, CarriesHome, LooksForPile,
     LooksForWater, FollowsWaterTrail, GoesToWater, BringsWater, SharesWater, LooksForThirsty,
     GoesToDig, LooksForSoil, Digs, CarriesSoil,
+    GoesToDead, CarriesDead, GoesToBrood, CarriesBroodHome, CarriesPupa,
     Patrols, QueenStays, QueenShifts,
 }
 
@@ -74,6 +75,11 @@ public readonly record struct Thought(Reason Reason, Cue Cue = Cue.None, float A
             Reason.LooksForSoil => ("Looks for a place to dig", "It feels along the walls."),
             Reason.Digs => ("Loosens a grain of soil", A > 0 ? "It begins a new tunnel here." : "This is where the others dig. It takes 4 seconds."),
             Reason.CarriesSoil => ("Carries soil out", Cue == Cue.FreshAir ? "It goes towards fresher air, which leads out." : "It lets go of it some way from the nest."),
+            Reason.GoesToDead => ("Goes to a dead nestmate", $"It smells one, {N(A)} cells away. The dead must not lie by the brood."),
+            Reason.CarriesDead => ("Carries a dead nestmate out", Cue == Cue.FreshAir ? "It goes towards fresher air, which leads out." : "It lays it down some way from the nest, best where others lie already."),
+            Reason.GoesToBrood => ("Goes to move some brood", $"It lies {N(A)} cells away, in the wrong place."),
+            Reason.CarriesBroodHome => (A < 0.5f ? "Carries an egg to the queen" : A < 1.5f ? "Carries a larva to the queen" : "Carries a pupa back", $"{(A > 1.5f ? "It found no quiet chamber for it." : "It is fed and looked after there.")} {by}".Trim()),
+            Reason.CarriesPupa => ("Carries a pupa to a quiet chamber", "A pupa needs no food, only peace: away from the crowd around the queen, and in the dark."),
             Reason.Eats => (B > 0 ? "Eats from the stores" : "Eats what it has found", $"It is hungry: at {Percent(A)} of its strength when it decided to."),
             Reason.GoesHomeToEat => ("Goes home to eat", $"It is hungry, at {Percent(A)} of its strength. {by}".Trim()),
             Reason.FetchesBite => ("Fetches a bite of " + (B > 0 ? "sugar" : "protein"), A > 0 ? "The queen is hungry." : "It smells a hungry larva."),

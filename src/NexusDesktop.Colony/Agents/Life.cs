@@ -27,7 +27,12 @@ public static class Life
     /// <summary>What a queen lays when she wants for nothing.</summary>
     public const double EggsPerHour = 36;
     /// <summary>A dead ant is gone after this.</summary>
-    public const double CorpseHours = 1;
+    public const double CorpseHours = 3;
+    /// <summary>
+    /// Brood stops growing where it smells of the dead more than this, and dies of it as of other hardship. One dead ant is
+    /// enough for what lies within some six cells.
+    /// </summary>
+    public const float Stench = 1.5f;
 
     /// <summary>A load is this many bites. One bite nearly fills an ant, half fills a larva, or is the protein of two eggs.</summary>
     public const int BitesPerLoad = 10;
@@ -72,6 +77,8 @@ public struct Brood
     public float Water;
     /// <summary>Hours it has gone hungry, too cold, too hot or too dry.</summary>
     public double Suffers;
+    /// <summary>The ant that carries it; 0 when it lies.</summary>
+    public long CarriedBy;
 
     public readonly bool Thirsty => Stage == Stage.Larva && Water < Life.TakesWaterBelow;
     public readonly bool Hungry => Stage == Stage.Larva && Fed < Life.LarvaHungryBelow;
@@ -85,6 +92,8 @@ public struct Corpse
     public float X, Y;
     public Caste Caste;
     public double Hours;
+    /// <summary>The ant that carries it; 0 when it lies.</summary>
+    public long CarriedBy;
 }
 
 /// <summary>What has happened in a colony so far.</summary>

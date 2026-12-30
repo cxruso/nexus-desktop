@@ -24,7 +24,7 @@ public class LifeTests
     static Ant Queen(ColonySim s) => s.Ants.ToArray().Single(a => a.Caste == Caste.Queen);
     static long Bites(ColonySim s) =>
         s.Food.Sum(f => (long)f.Loads * Life.BitesPerLoad - f.Eaten)
-        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.None or Load.Water or Load.Soil => 0, Load.SugarBite or Load.ProteinBite => 1, _ => Life.BitesPerLoad });
+        + s.Ants.ToArray().Sum(a => a.Carries switch { Load.Sugar or Load.Protein => Life.BitesPerLoad, Load.SugarBite or Load.ProteinBite => 1, _ => 0 });
 
     /// <summary>Nobody appears or disappears without being counted.</summary>
     static void AddsUp(ColonySim s, int atFirst)
@@ -251,7 +251,7 @@ public class LifeTests
         s.Step();
         Assert.Equal(7, refused);
         Assert.Equal(1f, s.Pace);
-        Assert.Equal(0, s.Nature.Count);
+        Assert.Empty(s.Nature);
     }
 
     [Fact]
